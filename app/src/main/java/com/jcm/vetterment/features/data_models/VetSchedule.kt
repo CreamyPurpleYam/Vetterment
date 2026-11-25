@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.data_models
 
+import java.time.LocalTime
 import kotlinx.serialization.Serializable
 
 /**
@@ -19,7 +20,19 @@ data class VetSchedule(
     val created_by: String? = null,
     val created_at: String? = null,
     val updated_at: String? = null
-)
+) {
+
+    /**
+     * True if this shift covers a "HH:mm" time. Endpoints inclusive;
+     * a graveyard entry (end <= start) wraps midnight: t >= start or t <= end.
+     */
+    fun coversTime(time: String): Boolean {
+        val t = runCatching { LocalTime.parse(time.trim()) }.getOrNull() ?: return false
+        val start = runCatching { LocalTime.parse(start_time.trim()) }.getOrNull() ?: return false
+        val end = runCatching { LocalTime.parse(end_time.trim()) }.getOrNull() ?: return false
+        return if (end > start) t >= start && t <= end else t >= start || t <= end
+    }
+}
 
 /** Shift constants and display helpers for vet schedules. */
 object VetShifts {

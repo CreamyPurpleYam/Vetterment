@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.dp
 
 import androidx.navigation.NavController
 
+import com.jcm.vetterment.features.components.DatePickerField
+
 import com.jcm.vetterment.features.data_models.Appointment
 
 import com.jcm.vetterment.features.data_models.Case
@@ -1734,19 +1736,17 @@ fun AddPetDialog(
 
 
 
-                OutlinedTextField(
+                DatePickerField(
 
                     value = birthDate,
 
+                    label = "Birthdate",
+
                     onValueChange = { birthDate = it },
 
-                    label = { Text("Birthdate") },
+                    allowPastDates = true,
 
-                    placeholder = { Text("YYYY-MM-DD") },
-
-                    singleLine = true,
-
-                    modifier = Modifier.fillMaxWidth()
+                    allowFutureDates = false
 
                 )
 

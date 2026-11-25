@@ -17,14 +17,19 @@ fun DatePickerField(
     label: String,
     errorMessage: String = "",
     onValueChange: (String) -> Unit,
-    allowPastDates: Boolean = false
+    allowPastDates: Boolean = false,
+    allowFutureDates: Boolean = true
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
 
     val datePickerState = rememberDatePickerState(
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                if (allowPastDates) return true
+                if (allowPastDates) {
+                    // Birth dates: past and today only (no future dates)
+                    if (!allowFutureDates) return utcTimeMillis <= System.currentTimeMillis()
+                    return true
+                }
                 // Booking dates: today and future only
                 return utcTimeMillis >= System.currentTimeMillis() - 24 * 60 * 60 * 1000
             }
@@ -104,7 +109,8 @@ fun DatePickerField(
 fun TimePickerField(
     value: String,
     label: String,
-    onValueChange: (String) -> Unit
+    onValueChange: (String) -> Unit,
+    errorMessage: String = ""
 ) {
     var showTimePicker by remember { mutableStateOf(false) }
 
@@ -119,6 +125,11 @@ fun TimePickerField(
             readOnly = true,
             enabled = true,
             label = { Text(label) },
+            isError = errorMessage.isNotBlank(),
+            supportingText =
+                if (errorMessage.isNotBlank()) {
+                    { Text(errorMessage) }
+                } else null,
             modifier = Modifier.fillMaxWidth()
         )
 

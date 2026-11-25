@@ -14,6 +14,7 @@ import androidx.navigation.NavController
 import com.jcm.vetterment.features.components.DatePickerField
 import com.jcm.vetterment.features.components.TimePickerField
 import com.jcm.vetterment.features.data_models.Appointment
+import com.jcm.vetterment.features.data_models.ClinicHours
 import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
@@ -23,6 +24,8 @@ import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.GetScheduleData
+import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
@@ -110,6 +113,16 @@ fun BookAppointmentScreen(navController: NavController) {
             }
             if (time.isBlank()) {
                 errorMessage = "Please select a preferred time."
+                return@BookAppointmentContent
+            }
+            val dateError = validateBookingDate(date.trim())
+            if (dateError != null) {
+                errorMessage = dateError
+                return@BookAppointmentContent
+            }
+            val timeError = validateBookingTime(date.trim(), time.trim())
+            if (timeError != null) {
+                errorMessage = timeError
                 return@BookAppointmentContent
             }
 
@@ -310,12 +323,14 @@ fun BookAppointmentContent(
             DatePickerField(
                 value = date,
                 label = "Visit Date",
+                errorMessage = validateBookingDate(date) ?: "",
                 onValueChange = onDateChange
             )
 
             TimePickerField(
                 value = time,
                 label = "Preferred Time (not guaranteed)",
+                errorMessage = validateBookingTime(date, time) ?: "",
                 onValueChange = onTimeChange
             )
 
@@ -323,6 +338,7 @@ fun BookAppointmentContent(
             if (date.isNotBlank()) {
                 OnDutyCard(
                     date = date,
+                    time = time,
                     onDuty = onDuty,
                     isLoading = isLoadingDuty,
                     isError = onDutyError
@@ -350,7 +366,7 @@ fun BookAppointmentContent(
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                             Text(
-                                "Consultation appointments are for planning your visit and do not guarantee a specific consultation time or queue priority. PetHub Veterinary Clinic operates 24/7 and follows a first-come-first-served policy. For emergencies, visit or contact the clinic directly instead of waiting for an app appointment.",
+                                "Consultation appointments are for planning your visit and do not guarantee a specific consultation time or queue priority. Clinic hours are ${ClinicHours.hoursLabel()} daily and the clinic follows a first-come-first-served policy. For emergencies, visit or contact the clinic directly instead of waiting for an app appointment.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -401,6 +417,7 @@ fun BookAppointmentContent(
 @Composable
 private fun OnDutyCard(
     date: String,
+    time: String,
     onDuty: List<Pair<Profile, VetSchedule>>,
     isLoading: Boolean,
     isError: Boolean
@@ -414,6 +431,17 @@ private fun OnDutyCard(
                 text = "Veterinarians on Duty — $date",
                 style = MaterialTheme.typography.labelLarge
             )
+            if (time.isNotBlank()) {
+                Text(
+                    text = "Showing veterinarians whose shift covers your preferred time of $time.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            val visible =
+                if (time.isBlank()) onDuty
+                else onDuty.filter { (_, schedule) -> schedule.coversTime(time) }
 
             when {
                 isLoading -> {
@@ -439,15 +467,18 @@ private fun OnDutyCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                onDuty.isEmpty() -> {
+                visible.isEmpty() -> {
                     Text(
-                        text = "No vet schedule has been posted for this day yet.",
+                        text = if (time.isNotBlank())
+                            "No veterinarian on the roster covers $time. You can still submit your request — the attending veterinarian is assigned at the clinic."
+                        else
+                            "No vet schedule has been posted for this day yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 else -> {
-                    onDuty.forEach { (profile, schedule) ->
+                    visible.forEach { (profile, schedule) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -482,11 +513,41 @@ private fun OnDutyCard(
 
             HorizontalDivider()
             Text(
-                text = "Walk-ins are accepted 24/7. Cases are handled first-come, first-served — the attending veterinarian is assigned at the clinic.",
+                text = "Walk-ins are accepted during clinic hours (${ClinicHours.hoursLabel()} daily). Cases are handled first-come, first-served — the attending veterinarian is assigned at the clinic.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
+}
+
+/** Booking-date rules shared by the live field error and the submit guard. */
+private fun validateBookingDate(date: String): String? = when {
+    date.isBlank() -> null
+    runCatching { LocalDate.parse(date) }.getOrNull() == null -> "Please pick a valid date."
+    LocalDate.parse(date).isBefore(LocalDate.now()) -> "Visit date cannot be in the past."
+    else -> null
+}
+
+/**
+ * Booking-time rules shared by the live field error and the submit guard:
+ * office hours, plus "not already passed" when the visit date is today.
+ */
+private fun validateBookingTime(date: String, time: String): String? {
+    if (time.isBlank()) return null
+    val t = runCatching { LocalTime.parse(time) }.getOrNull() ?: return "Please pick a valid time."
+    val open = LocalTime.of(ClinicHours.OPEN_HOUR, 0)
+    val close = LocalTime.of(ClinicHours.CLOSE_HOUR, 0)
+    val today = runCatching { LocalDate.parse(date) }.getOrNull() == LocalDate.now()
+
+    if (t.isBefore(open) || t.isAfter(close)) {
+        return if (today && LocalTime.now() >= close)
+            "Clinic hours are over for today. Please choose another date."
+        else
+            "Clinic hours are ${ClinicHours.hoursLabel()} daily. Please pick a time within office hours."
+    }
+    if (today && !t.isAfter(LocalTime.now()))
+        return "That time has already passed today. Please pick a later time."
+    return null
 }
 

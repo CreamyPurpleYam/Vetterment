@@ -430,6 +430,7 @@ private fun ScheduleCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddScheduleDialog(
     vets: List<Profile>,
