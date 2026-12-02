@@ -1,5 +1,9 @@
 package com.jcm.vetterment.features.auth
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.activity.compose.BackHandler
+import com.jcm.vetterment.features.components.validEmail
 import com.jcm.vetterment.R
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -29,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -40,8 +43,7 @@ import com.jcm.vetterment.features.components.VettermentOutlinedTextField
 import com.jcm.vetterment.features.components.VettermentSecondary
 import com.jcm.vetterment.features.components.VettermentTitle
 import com.jcm.vetterment.features.data_models.Roles
-import com.jcm.vetterment.navigation.HeadVetRoutes
-import com.jcm.vetterment.navigation.StaffRoutes
+import com.jcm.vetterment.navigation.accountDestination
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -54,13 +56,16 @@ fun LoginScreen(navController: NavController)
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
+    var isSigningIn by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
 
+    BackHandler(enabled = isSigningIn) {}
     LoginContent(
         email = email,
         password = password,
         errorMessage = errorMessage,
+        isSigningIn = isSigningIn,
 
         onEmailChange = {
             email = it
@@ -73,56 +78,41 @@ fun LoginScreen(navController: NavController)
         onLoginClick = {
             errorMessage = ""
             when {
-                email.isBlank() ->
-                    errorMessage = "Please enter your email"
+                !validEmail(email) ->
+                    errorMessage = "Please enter a valid email"
                 password.isBlank() ->
                     errorMessage = "Please enter your password"
+                isSigningIn -> Unit
                 else -> {
+                    isSigningIn = true
+                    val signInEmail = email.trim().lowercase()
+                    val signInPassword = password
                     scope.launch {
                         try {
                             SupabaseClient.client.auth.signInWith(Email){
-                                this.email = email
-                                this.password = password
+                                this.email = signInEmail
+                                this.password = signInPassword
                             }
-                            val role = GetProfileData.getCurrentRole()
-                            when {
-                                role == Roles.PET_OWNER -> {
-                                    navController.navigate("pet_owner") {
-                                        popUpTo("login") {
-                                            inclusive = true
-                                        }
-                                    }
-                                }
-
-                                role == Roles.HEAD_VET || role == "branch_manager" || role == Roles.ADMIN -> {
-                                    navController.navigate(HeadVetRoutes.Dashboard) {
-                                        popUpTo("login") {
-                                            inclusive = true
-                                        }
-                                    }
-                                }
-
-                                Roles.isStaff(role) -> {
-                                    navController.navigate(StaffRoutes.Dashboard) {
-                                        popUpTo("login") {
-                                            inclusive = true
-                                        }
-                                    }
-                                }
-
-                                else -> {
-                                    errorMessage = "Unable to determine user role."
+                            val destination = accountDestination(GetProfileData.getCurrentRole())
+                            if (destination == null) {
+                                SupabaseClient.client.auth.signOut()
+                                errorMessage = "Your account profile is unavailable. Contact the clinic if this continues."
+                            } else {
+                                navController.navigate(destination) {
+                                    popUpTo("login") { inclusive = true }
                                 }
                             }
                         } catch (e: Exception){
                             errorMessage = when {
                                 e.message?.contains("Invalid login credentials") == true ->
                                     "Incorrect email or password"
+                                e.message?.contains("banned", ignoreCase = true) == true ->
+                                    "This account is inactive. Contact the clinic."
                                 else ->
                                     "Login failed. Please try again later"
                             }
-                            /*e.printStackTrace()
-                            errorMessage = e.message ?: "Unknown error"*/
+                        } finally {
+                            isSigningIn = false
                         }
                     }
                 }
@@ -130,7 +120,7 @@ fun LoginScreen(navController: NavController)
         },
 
         onRegisterClick = {
-            navController.navigate("register")
+            if (!isSigningIn) navController.navigate("register")
         }
     )
 }
@@ -144,14 +134,15 @@ fun LoginContent(
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onLoginClick: () -> Unit,
-    onRegisterClick: () -> Unit
+    onRegisterClick: () -> Unit,
+    isSigningIn: Boolean = false
 ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
     ) {
-        val headerHeight = maxHeight * 0.36f
+        val headerHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.36f).dp
 
         Column(
             modifier = Modifier
@@ -190,6 +181,7 @@ fun LoginContent(
                 VettermentOutlinedTextField(
                     value = email,
                     onValueChange = onEmailChange,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     label = "Email"
                 )
 
@@ -200,14 +192,16 @@ fun LoginContent(
                     onValueChange = onPasswordChange,
                     label = "Password",
                     isPassword = true,
-                    visualTransformation = PasswordVisualTransformation()
+                    enabled = !isSigningIn
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
 
                 VettermentButton(
-                    text = "LOGIN",
-                    onClick = onLoginClick
+                    text = if (isSigningIn) "SIGNING IN..." else "LOGIN",
+                    onClick = onLoginClick,
+                    enabled = !isSigningIn,
+                    loading = isSigningIn
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))

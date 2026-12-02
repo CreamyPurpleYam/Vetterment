@@ -1,0 +1,146 @@
+package com.jcm.vetterment.supabase
+
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+internal const val MODEL_BYTE_LIMIT = 20 * 1024 * 1024
+internal const val THUMBNAIL_BYTE_LIMIT = 1024 * 1024
+
+@Serializable
+internal data class PetBodyModel(
+    val id: String,
+    val pet_id: String,
+    val object_path: String,
+    val created_at: String
+)
+
+@Serializable
+private data class CaseModelLink(val body_model_id: String)
+
+internal object CaseVisualizationData {
+    suspend fun savedModel(caseId: String): PetBodyModel? {
+        val modelId = SupabaseClient.client.from("case_visualizations").select {
+            filter { eq("case_id", caseId) }
+        }.decodeList<CaseModelLink>().singleOrNull()?.body_model_id ?: return null
+        return SupabaseClient.client.from("pet_body_models").select {
+            filter { eq("id", modelId) }
+        }.decodeSingle<PetBodyModel>()
+    }
+
+    suspend fun reusableModels(petId: String): List<PetBodyModel> =
+        SupabaseClient.client.from("pet_body_models").select {
+            filter { eq("pet_id", petId) }
+            order("created_at", Order.DESCENDING)
+        }.decodeList<PetBodyModel>()
+
+    suspend fun attach(caseId: String, model: PetBodyModel) {
+        val savedId = SupabaseClient.client.postgrest.rpc(
+            "save_case_visualization",
+            mapOf("p_case_id" to caseId, "p_model_id" to model.id)
+        ).decodeAs<String>()
+        check(savedId == model.id)
+    }
+
+    suspend fun saveNew(caseId: String, petId: String, bytes: ByteArray): PetBodyModel {
+        val hash = withContext(Dispatchers.Default) { digest(bytes) }
+        val path = "$petId/$hash.glb"
+        var uploadProblem: IOException? = null
+        try {
+            request(path, upload = bytes)
+        } catch (e: IOException) {
+            // A retry can encounter the same immutable object, including after a lost response.
+            uploadProblem = e
+        }
+        val stored = try {
+            download(path)
+        } catch (e: IOException) {
+            throw uploadProblem ?: e
+        }
+        check(withContext(Dispatchers.Default) { digest(stored) } == hash) {
+            "The saved file could not be verified."
+        }
+        val id = SupabaseClient.client.postgrest.rpc(
+            "save_case_visualization",
+            mapOf("p_case_id" to caseId, "p_object_path" to path)
+        ).decodeAs<String>()
+        return checkNotNull(savedModel(caseId)).also { check(it.id == id && it.object_path == path) }
+    }
+
+    suspend fun download(path: String): ByteArray = request(path)
+
+    suspend fun thumbnail(model: PetBodyModel): ByteArray? =
+        try {
+            request(thumbnailPath(model))
+        } catch (e: ModelStorageException) {
+            if (e.status in setOf(400, 403, 404)) null else throw e
+        }
+
+    suspend fun saveThumbnail(model: PetBodyModel, bytes: ByteArray) {
+        require(bytes.size <= THUMBNAIL_BYTE_LIMIT)
+        request(thumbnailPath(model), upload = bytes)
+    }
+
+    private fun thumbnailPath(model: PetBodyModel): String =
+        model.object_path.removeSuffix(".glb") + ".png"
+
+    private suspend fun request(path: String, upload: ByteArray? = null): ByteArray =
+        withContext(Dispatchers.IO) {
+            require(path.matches(Regex("[0-9a-f-]{36}/[0-9a-f]{64}\\.(glb|png)")))
+            val isThumbnail = path.endsWith(".png")
+            val limit = if (isThumbnail) THUMBNAIL_BYTE_LIMIT else MODEL_BYTE_LIMIT
+            val client = SupabaseClient.client
+            val session = checkNotNull(client.auth.currentSessionOrNull()) { "Sign in again to access the model." }
+            val operation = if (upload == null) "object/authenticated" else "object"
+            val endpoint = URL("${client.supabaseHttpUrl.trimEnd('/')}/storage/v1/$operation/patient-models/$path")
+            val connection = endpoint.openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 45_000
+                connection.setRequestProperty("apikey", client.supabaseKey)
+                connection.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                if (upload != null) {
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", if (isThumbnail) "image/png" else "model/gltf-binary")
+                    connection.setRequestProperty("x-upsert", "false")
+                    connection.setFixedLengthStreamingMode(upload.size)
+                    connection.outputStream.use { it.write(upload) }
+                }
+                val status = connection.responseCode
+                if (status !in 200..299) throw ModelStorageException(status)
+                connection.inputStream.use { if (upload == null) it.readModelBytes(limit) else byteArrayOf() }
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+    private fun digest(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+}
+
+internal class ModelStorageException(val status: Int) : IOException("Model storage returned HTTP $status.")
+
+internal fun InputStream.readModelBytes(limit: Int = MODEL_BYTE_LIMIT): ByteArray {
+    val result = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        require(result.size() + count <= limit) { "The selected file is too large." }
+        result.write(buffer, 0, count)
+    }
+    return result.toByteArray()
+}

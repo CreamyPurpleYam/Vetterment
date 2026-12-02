@@ -6,6 +6,17 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
 
 object GetMedicationData {
+    suspend fun activePrescriptionCaseIds(caseIds: List<String>, date: String): Set<String> =
+        caseIds.distinct().chunked(50).flatMap { ids ->
+            SupabaseClient.client.from("medications").select {
+                filter {
+                    isIn("case_id", ids)
+                    eq("is_active", true)
+                    lte("start_date", date)
+                }
+            }.decodeList<Medication>().filter { it.end_date == null || it.end_date >= date }
+        }.mapTo(mutableSetOf()) { it.case_id }
+
     /**
      * Fetch all medications for a given case, ordered by creation date ascending.
      */

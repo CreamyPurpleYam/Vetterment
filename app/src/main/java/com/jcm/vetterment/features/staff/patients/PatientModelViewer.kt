@@ -1,0 +1,345 @@
+package com.jcm.vetterment.features.staff.patients
+
+import com.jcm.vetterment.features.components.SubmissionProgress
+import android.content.Context
+import android.opengl.GLES20 as GL
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.sqrt
+
+private enum class ModelState { Loading, Ready, Error }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PatientModelViewer(glb: ByteArray, onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val context = LocalContext.current
+        val background = MaterialTheme.colorScheme.surface.toArgb()
+        var state by remember { mutableStateOf(ModelState.Loading) }
+        val modelView = remember(context, background, glb) {
+            PatientModelView(context, background, glb) { state = it }
+        }
+        Scaffold(topBar = {
+            TopAppBar(
+                title = { Text("3D patient visualization") },
+                navigationIcon = { TextButton(onClick = onDismiss) { Text("Back") } },
+                actions = {
+                    TextButton(onClick = modelView::resetCamera, enabled = state == ModelState.Ready) {
+                        Text("Reset view")
+                    }
+                }
+            )
+        }) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                AndroidView(factory = { modelView }, modifier = Modifier.fillMaxSize())
+                when (state) {
+                    ModelState.Loading -> Surface { Box(Modifier.padding(androidx.compose.ui.unit.Dp(12f))) { SubmissionProgress("Loading model...") } }
+                    ModelState.Error -> Surface { Text("Unable to load the 3D model.") }
+                    ModelState.Ready -> Unit
+                }
+            }
+        }
+    }
+}
+
+private class PatientModelView(
+    context: Context,
+    background: Int,
+    glb: ByteArray,
+    reportState: (ModelState) -> Unit
+) : GLSurfaceView(context), DefaultLifecycleObserver {
+    private var owner: LifecycleOwner? = null
+    private val modelRenderer = BodyRenderer(glb, background) { state -> post { reportState(state) } }
+    private var lastX = 0f
+    private var lastY = 0f
+    private var dragging = false
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            val factor = detector.scaleFactor
+            queueEvent { modelRenderer.zoomBy(factor) }
+            requestRender()
+            return true
+        }
+    })
+
+    init {
+        setEGLContextClientVersion(2)
+        setRenderer(modelRenderer)
+        renderMode = RENDERMODE_WHEN_DIRTY
+        scaleDetector.isQuickScaleEnabled = false
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        owner = findViewTreeLifecycleOwner()
+        owner?.lifecycle?.addObserver(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        owner?.lifecycle?.removeObserver(this)
+        owner = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onResume(owner: LifecycleOwner) = onResume()
+    override fun onPause(owner: LifecycleOwner) = onPause()
+
+    fun resetCamera() {
+        queueEvent(modelRenderer::resetCamera)
+        requestRender()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    if (dragging) {
+                        val dx = (event.x - lastX) * 180f / width.coerceAtLeast(1)
+                        val dy = (event.y - lastY) * 180f / height.coerceAtLeast(1)
+                        queueEvent { modelRenderer.rotateBy(dx, dy) }
+                        requestRender()
+                    }
+                    lastX = event.x
+                    lastY = event.y
+                    dragging = true
+                } else {
+                    dragging = false
+                }
+            }
+            else -> dragging = false
+        }
+        return true
+    }
+}
+
+private class BodyRenderer(
+    private val glb: ByteArray,
+    background: Int,
+    private val reportState: (ModelState) -> Unit
+) : GLSurfaceView.Renderer {
+    private val red = (background shr 16 and 255) / 255f
+    private val green = (background shr 8 and 255) / 255f
+    private val blue = (background and 255) / 255f
+    private var mesh: BodyMesh? = null
+    private var program = 0
+    private var aspect = 1f
+    private var pitch = 12f
+    private var yaw = -35f
+    private var zoom = 1f
+    private var firstFrame = true
+    private val model = FloatArray(16)
+    private val viewModel = FloatArray(16)
+    private val projection = FloatArray(16)
+    private val view = FloatArray(16)
+    private val mvp = FloatArray(16)
+
+    fun resetCamera() {
+        pitch = 12f
+        yaw = -35f
+        zoom = 1f
+    }
+
+    fun rotateBy(dx: Float, dy: Float) {
+        yaw = (yaw + dx) % 360f
+        pitch = (pitch + dy).coerceIn(-89f, 89f)
+    }
+
+    fun zoomBy(factor: Float) {
+        if (factor.isFinite() && factor > 0f) zoom = (zoom * factor).coerceIn(0.6f, 2.5f)
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        reportState(ModelState.Loading)
+        GL.glClearColor(red, green, blue, 1f)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        firstFrame = true
+        try {
+            mesh = mesh ?: readBodyGlb(glb)
+            program = createProgram()
+        } catch (_: Exception) {
+            program = 0
+            reportState(ModelState.Error)
+        }
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        aspect = width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1)
+        GL.glViewport(0, 0, width, height)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT or GL.GL_DEPTH_BUFFER_BIT)
+        val body = mesh ?: return
+        if (program == 0) return
+        // A normalized bounding sphere stays in view at the reset zoom, even in portrait.
+        val verticalHalfAngle = Math.toRadians(22.5)
+        val horizontalSine = aspect * kotlin.math.tan(verticalHalfAngle)
+        val halfAngle = minOf(verticalHalfAngle, kotlin.math.atan(horizontalSine))
+        val distance = (1.14 / kotlin.math.sin(halfAngle)).toFloat()
+        Matrix.perspectiveM(projection, 0, 45f, aspect, 0.05f, distance + 8f)
+        Matrix.setLookAtM(view, 0, 0f, 0f, distance, 0f, 0f, 0f, 0f, 1f, 0f)
+        Matrix.setIdentityM(model, 0)
+        Matrix.rotateM(model, 0, pitch, 1f, 0f, 0f)
+        Matrix.rotateM(model, 0, yaw, 0f, 1f, 0f)
+        val scale = zoom / body.radius
+        Matrix.scaleM(model, 0, scale, scale, scale)
+        Matrix.translateM(model, 0, -body.center[0], -body.center[1], -body.center[2])
+        Matrix.multiplyMM(viewModel, 0, view, 0, model, 0)
+        Matrix.multiplyMM(mvp, 0, projection, 0, viewModel, 0)
+
+        GL.glUseProgram(program)
+        GL.glUniformMatrix4fv(GL.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
+        GL.glUniformMatrix4fv(GL.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
+        val position = GL.glGetAttribLocation(program, "aPosition")
+        val normal = GL.glGetAttribLocation(program, "aNormal")
+        GL.glEnableVertexAttribArray(position)
+        GL.glEnableVertexAttribArray(normal)
+        GL.glVertexAttribPointer(position, 3, GL.GL_FLOAT, false, 0, body.positions)
+        GL.glVertexAttribPointer(normal, 3, GL.GL_FLOAT, false, 0, body.normals)
+        GL.glDrawElements(GL.GL_TRIANGLES, body.indexCount, GL.GL_UNSIGNED_SHORT, body.indices)
+        if (firstFrame) {
+            firstFrame = false
+            reportState(if (GL.glGetError() == GL.GL_NO_ERROR) ModelState.Ready else ModelState.Error)
+        }
+    }
+
+    private fun createProgram(): Int {
+        val vertex = compileShader(GL.GL_VERTEX_SHADER, """
+            attribute vec3 aPosition;
+            attribute vec3 aNormal;
+            uniform mat4 uMvp;
+            uniform mat4 uModel;
+            varying mediump vec3 normal;
+            void main() {
+                normal = (uModel * vec4(aNormal, 0.0)).xyz;
+                gl_Position = uMvp * vec4(aPosition, 1.0);
+            }
+        """.trimIndent())
+        val fragment = compileShader(GL.GL_FRAGMENT_SHADER, """
+            precision mediump float;
+            varying mediump vec3 normal;
+            void main() {
+                vec3 n = normalize(normal);
+                float key = max(dot(n, normalize(vec3(0.4, 0.8, 1.0))), 0.0);
+                float fill = max(dot(n, normalize(vec3(-0.7, 0.3, -0.6))), 0.0);
+                gl_FragColor = vec4(vec3(0.74, 0.77, 0.72) * (0.36 + 0.52 * key + 0.22 * fill), 1.0);
+            }
+        """.trimIndent())
+        val result = GL.glCreateProgram()
+        GL.glAttachShader(result, vertex)
+        GL.glAttachShader(result, fragment)
+        GL.glLinkProgram(result)
+        GL.glDeleteShader(vertex)
+        GL.glDeleteShader(fragment)
+        val linked = IntArray(1)
+        GL.glGetProgramiv(result, GL.GL_LINK_STATUS, linked, 0)
+        check(linked[0] == GL.GL_TRUE)
+        return result
+    }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GL.glCreateShader(type)
+        GL.glShaderSource(shader, source)
+        GL.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS, compiled, 0)
+        check(compiled[0] == GL.GL_TRUE)
+        return shader
+    }
+}
+
+private data class BodyMesh(
+    val positions: ByteBuffer,
+    val normals: ByteBuffer,
+    val indices: ByteBuffer,
+    val indexCount: Int,
+    val center: FloatArray,
+    val radius: Float
+)
+
+// The bundled export is a single baked, untextured mesh with packed attributes and 16-bit indices.
+internal fun validatePatientGlb(bytes: ByteArray) {
+    readBodyGlb(bytes)
+}
+
+private fun readBodyGlb(bytes: ByteArray): BodyMesh {
+    val file = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    require(file.int == 0x46546C67 && file.int == 2 && file.int == bytes.size)
+    val jsonLength = file.int
+    require(file.int == 0x4E4F534A && jsonLength in 1..(file.remaining() - 8))
+    val json = ByteArray(jsonLength).also { file.get(it) }
+    val document = JSONObject(json.toString(Charsets.UTF_8))
+    val binaryLength = file.int
+    require(file.int == 0x004E4942 && binaryLength in 1..file.remaining())
+    val binaryStart = file.position()
+    val meshes = document.getJSONArray("meshes")
+    val nodes = document.getJSONArray("nodes")
+    require(meshes.length() == 1 && nodes.length() == 1)
+    val node = nodes.getJSONObject(0)
+    require(node.getInt("mesh") == 0 &&
+        listOf("matrix", "translation", "rotation", "scale", "skin", "children").none(node::has))
+    val primitives = meshes.getJSONObject(0).getJSONArray("primitives")
+    require(primitives.length() == 1)
+    val primitive = primitives.getJSONObject(0)
+    require(primitive.optInt("mode", 4) == 4)
+    val attributes = primitive.getJSONObject("attributes")
+    val accessors = document.getJSONArray("accessors")
+    val position = accessors.getJSONObject(attributes.getInt("POSITION"))
+    val normal = accessors.getJSONObject(attributes.getInt("NORMAL"))
+    val indices = accessors.getJSONObject(primitive.getInt("indices"))
+    require(position.getString("type") == "VEC3" && position.getInt("componentType") == 5126)
+    require(normal.getString("type") == "VEC3" && normal.getInt("componentType") == 5126)
+    require(indices.getString("type") == "SCALAR" && indices.getInt("componentType") == 5123)
+    require(position.getInt("count") == normal.getInt("count"))
+
+    fun copyAccessor(accessor: JSONObject, elementSize: Int): ByteBuffer {
+        val view = document.getJSONArray("bufferViews").getJSONObject(accessor.getInt("bufferView"))
+        require(view.getInt("buffer") == 0 && view.optInt("byteStride", elementSize) == elementSize)
+        val offset = view.optInt("byteOffset") + accessor.optInt("byteOffset")
+        val length = accessor.getInt("count").toLong() * elementSize
+        require(offset >= 0 && length > 0 && offset + length <= binaryLength)
+        return ByteBuffer.allocateDirect(length.toInt()).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(bytes, binaryStart + offset, length.toInt())
+            position(0)
+        }
+    }
+    val lows = position.getJSONArray("min")
+    val highs = position.getJSONArray("max")
+    val center = FloatArray(3) { ((lows.getDouble(it) + highs.getDouble(it)) / 2).toFloat() }
+    val radius = (sqrt((0..2).sumOf {
+        val span = highs.getDouble(it) - lows.getDouble(it)
+        span * span
+    }) / 2).toFloat()
+    require(radius.isFinite() && radius > 0f)
+    val indexCount = indices.getInt("count")
+    val vertexCount = position.getInt("count")
+    require(indexCount > 0 && indexCount % 3 == 0 && vertexCount in 1..65_536)
+    val indexBuffer = copyAccessor(indices, 2)
+    val indexValues = indexBuffer.asShortBuffer()
+    while (indexValues.hasRemaining()) require((indexValues.get().toInt() and 0xffff) < vertexCount)
+    return BodyMesh(copyAccessor(position, 12), copyAccessor(normal, 12), indexBuffer,
+        indexCount, center, radius)
+}
