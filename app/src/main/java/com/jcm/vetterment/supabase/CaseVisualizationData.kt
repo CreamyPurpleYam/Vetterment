@@ -78,6 +78,17 @@ internal object CaseVisualizationData {
         return checkNotNull(savedModel(caseId)).also { check(it.id == id && it.object_path == path) }
     }
 
+    fun currentUserId(): String = checkNotNull(SupabaseClient.client.auth.currentUserOrNull()?.id) {
+        "Sign in again to access the model."
+    }
+
+    suspend fun authorize(path: String) {
+        request(path, head = true)
+    }
+
+    fun matchesModel(path: String, bytes: ByteArray): Boolean =
+        digest(bytes) == path.substringAfterLast('/').removeSuffix(".glb")
+
     suspend fun download(path: String): ByteArray = request(path)
 
     suspend fun thumbnail(model: PetBodyModel): ByteArray? =
@@ -92,10 +103,10 @@ internal object CaseVisualizationData {
         request(thumbnailPath(model), upload = bytes)
     }
 
-    private fun thumbnailPath(model: PetBodyModel): String =
+    fun thumbnailPath(model: PetBodyModel): String =
         model.object_path.removeSuffix(".glb") + ".png"
 
-    private suspend fun request(path: String, upload: ByteArray? = null): ByteArray =
+    private suspend fun request(path: String, upload: ByteArray? = null, head: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
             require(path.matches(Regex("[0-9a-f-]{36}/[0-9a-f]{64}\\.(glb|png)")))
             val isThumbnail = path.endsWith(".png")
@@ -111,6 +122,7 @@ internal object CaseVisualizationData {
                 connection.readTimeout = 45_000
                 connection.setRequestProperty("apikey", client.supabaseKey)
                 connection.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+                if (head) connection.requestMethod = "HEAD"
                 if (upload != null) {
                     connection.requestMethod = "POST"
                     connection.doOutput = true
@@ -121,6 +133,7 @@ internal object CaseVisualizationData {
                 }
                 val status = connection.responseCode
                 if (status !in 200..299) throw ModelStorageException(status)
+                if (head) return@withContext byteArrayOf()
                 connection.inputStream.use { if (upload == null) it.readModelBytes(limit) else byteArrayOf() }
             } finally {
                 connection.disconnect()

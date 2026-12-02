@@ -16,7 +16,6 @@ import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.jcm.vetterment.navigation.*
 import com.jcm.vetterment.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
 
 private data class StaffNavItem(val label: String, val route: String, val icon: ImageVector)
@@ -86,7 +85,7 @@ fun StaffScaffold(
                                 menuOpen = false
                                 scope.launch {
                                     try {
-                                        SupabaseClient.client.auth.signOut()
+                                        SupabaseClient.signOut()
                                         navController.navigate("login") {
                                             popUpTo(navController.graph.id) { inclusive = true }
                                             launchSingleTop = true

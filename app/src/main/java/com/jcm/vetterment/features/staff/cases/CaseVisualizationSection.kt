@@ -1,9 +1,6 @@
 package com.jcm.vetterment.features.staff.cases
 
-import android.app.Activity
-import android.content.Intent
-import android.net.Uri
-import android.webkit.MimeTypeMap
+import android.content.pm.ApplicationInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -61,7 +58,10 @@ internal fun CaseVisualizationSection(case: Case, canManage: Boolean) {
             if (model == null && !loading && error.isEmpty()) {
                 Text("No model saved for this case.", style = MaterialTheme.typography.bodySmall)
             }
-            if (model != null) SavedModelPreview(model, thumbnailRevision)
+            if (model != null) {
+                SavedModelPreview(model, thumbnailRevision)
+                Text("Generated ${model.created_at.take(10)}", style = MaterialTheme.typography.bodySmall)
+            }
             if (canManage) {
                 TextButton(enabled = !loading, onClick = { manage = true }) {
                     Text("Manage visualization")
@@ -90,8 +90,9 @@ private fun ModelManagementDialog(
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
-    var photo by remember { mutableStateOf<Uri?>(null) }
-    var photoExported by remember { mutableStateOf(false) }
+    val debug = LocalContext.current.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    var confirmGeneration by remember { mutableStateOf(false) }
+    var generationUnavailable by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<PetBodyModel>>(emptyList()) }
     var loadingModels by remember { mutableStateOf(true) }
     var stage by remember { mutableStateOf("") }
@@ -132,39 +133,8 @@ private fun ModelManagementDialog(
         }
     }
 
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && stage.isEmpty()) {
-            photo = uri
-            photoExported = false
-            error = ""
-        }
-    }
-    val exportPhoto = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val output = result.data?.data
-        val input = photo
-        if (result.resultCode == Activity.RESULT_OK && output != null && input != null && stage.isEmpty()) {
-            stage = "Saving photo copy..."
-            error = ""
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        checkNotNull(resolver.openInputStream(input)).use { source ->
-                            checkNotNull(resolver.openOutputStream(output, "w")).use { source.copyTo(it) }
-                        }
-                    }
-                    photoExported = true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    error = "Unable to save the photo copy."
-                } finally {
-                    stage = ""
-                }
-            }
-        }
-    }
     val importGlb = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) save("Checking GLB...") {
+        if (debug && uri != null) save("Checking GLB...") {
             val bytes = withContext(Dispatchers.IO) {
                 checkNotNull(resolver.openInputStream(uri)).use { it.readModelBytes() }.also(::validatePatientGlb)
             }
@@ -174,7 +144,7 @@ private fun ModelManagementDialog(
     }
 
     val importThumbnail = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && current != null) save("Checking thumbnail...") {
+        if (debug && uri != null && current != null) save("Checking thumbnail...") {
             val bytes = withContext(Dispatchers.IO) {
                 checkNotNull(resolver.openInputStream(uri)).use { it.readModelBytes(THUMBNAIL_BYTE_LIMIT) }
                     .also { checkNotNull(decodeModelThumbnail(it)) }
@@ -195,42 +165,50 @@ private fun ModelManagementDialog(
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 if (loadingModels) SubmissionProgress("Checking reusable models...")
                 models.filterNot { it.id == current?.id }.forEach { model ->
+                    SavedModelThumbnail(model)
+                    Text("Generated ${model.created_at.take(10)}", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(enabled = !busy, onClick = {
                         save("Checking saved model...") {
-                            val bytes = CaseVisualizationData.download(model.object_path)
-                            withContext(Dispatchers.Default) { validatePatientGlb(bytes) }
+                            CaseVisualizationData.authorize(model.object_path)
                             stage = "Linking model to case..."
                             CaseVisualizationData.attach(caseId, model)
                             checkNotNull(CaseVisualizationData.savedModel(caseId)).also { check(it.id == model.id) }
                         }
-                    }) { Text("Reuse model from ${model.created_at.take(10)}") }
+                    }) { Text("Use Existing Model") }
                 }
-                if (current != null) {
-                    OutlinedButton(enabled = !busy, onClick = { importThumbnail.launch(arrayOf("image/png")) }) {
-                        Text("Attach PNG preview")
+                if (generationUnavailable) {
+                    Text("Automated generation is not connected yet.", color = MaterialTheme.colorScheme.error)
+                }
+                Button(enabled = !busy && !loadingModels, onClick = { confirmGeneration = true }) {
+                    Text(if (current != null || models.isNotEmpty()) "Generate New Model" else "Generate 3D Model")
+                }
+                if (debug) {
+                    Text("Development tools", style = MaterialTheme.typography.labelMedium)
+                    if (current != null) {
+                        TextButton(enabled = !busy, onClick = { importThumbnail.launch(arrayOf("image/png")) }) {
+                            Text("Attach PNG preview")
+                        }
                     }
-                }
-                Text("New model", style = MaterialTheme.typography.titleSmall)
-                Text("After examination and findings, select a full-body photo. Prepare it on the laptop and generate one model in Tripo Studio.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(enabled = !busy, onClick = { pickPhoto.launch(arrayOf("image/*")) }) {
-                    Text(if (photo == null) "Select full-body photo" else "Change selected photo")
-                }
-                photo?.let { selected ->
-                    OutlinedButton(enabled = !busy, onClick = {
-                        val mime = resolver.getType(selected)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
-                        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "jpg"
-                        exportPhoto.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = mime
-                            putExtra(Intent.EXTRA_TITLE, "patient-full-body.$extension")
-                        })
-                    }) { Text(if (photoExported) "Save another photo copy" else "Save photo copy for laptop") }
-                }
-                Button(enabled = !busy, onClick = { importGlb.launch(arrayOf("*/*")) }) {
-                    Text("Import completed GLB")
+                    TextButton(enabled = !busy, onClick = { importGlb.launch(arrayOf("*/*")) }) {
+                        Text("Import Completed GLB")
+                    }
                 }
             }
         },
         confirmButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Close") } }
     )
+    if (confirmGeneration) {
+        AlertDialog(
+            onDismissRequest = { confirmGeneration = false },
+            title = { Text("Generate a new 3D model?") },
+            text = { Text("A new model will be linked to this case after it is saved. Other cases keep their existing models.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmGeneration = false
+                    generationUnavailable = true
+                }) { Text("Confirm") }
+            },
+            dismissButton = { TextButton(onClick = { confirmGeneration = false }) { Text("Cancel") } }
+        )
+    }
 }

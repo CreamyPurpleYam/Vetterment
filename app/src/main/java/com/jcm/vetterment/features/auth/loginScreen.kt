@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.auth
 
+import io.github.jan.supabase.auth.auth
+
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.activity.compose.BackHandler
@@ -46,7 +48,6 @@ import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.navigation.accountDestination
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import kotlinx.coroutines.launch
 
@@ -95,7 +96,7 @@ fun LoginScreen(navController: NavController)
                             }
                             val destination = accountDestination(GetProfileData.getCurrentRole())
                             if (destination == null) {
-                                SupabaseClient.client.auth.signOut()
+                                SupabaseClient.signOut()
                                 errorMessage = "Your account profile is unavailable. Contact the clinic if this continues."
                             } else {
                                 navController.navigate(destination) {

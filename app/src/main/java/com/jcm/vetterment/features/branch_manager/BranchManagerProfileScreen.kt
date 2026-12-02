@@ -20,7 +20,6 @@ import com.jcm.vetterment.features.auth.formatName
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
@@ -50,7 +49,7 @@ fun BranchManagerProfileScreen(navController: NavController) {
         showLogoutDialog = false
         scope.launch {
             try {
-                SupabaseClient.client.auth.signOut()
+                SupabaseClient.signOut()
             } catch (e: Exception) {
                 e.printStackTrace()
             }

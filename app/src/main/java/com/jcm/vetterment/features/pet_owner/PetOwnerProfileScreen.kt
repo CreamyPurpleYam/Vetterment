@@ -12,7 +12,6 @@ import androidx.navigation.NavController
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
@@ -58,7 +57,7 @@ fun PetOwnerProfileScreen(navController: NavController) {
                     isSigningOut = true
                     coroutineScope.launch {
                         try {
-                            SupabaseClient.client.auth.signOut()
+                            SupabaseClient.signOut()
                             navController.navigate("login") {
                                 popUpTo(0) { inclusive = true }
                             }

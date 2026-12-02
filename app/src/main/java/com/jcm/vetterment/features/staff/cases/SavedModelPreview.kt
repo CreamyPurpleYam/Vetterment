@@ -10,14 +10,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import com.jcm.vetterment.features.components.SubmissionProgress
+import androidx.compose.ui.platform.LocalContext
 import com.jcm.vetterment.features.staff.patients.PatientModelViewer
 import com.jcm.vetterment.supabase.CaseVisualizationData
-import com.jcm.vetterment.supabase.ModelStorageException
+import com.jcm.vetterment.supabase.ModelFileCache
 import com.jcm.vetterment.supabase.PetBodyModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -44,15 +43,20 @@ internal fun PatientModelPreview(petId: String) {
 
 @Composable
 internal fun SavedModelPreview(model: PetBodyModel, thumbnailRevision: Int = 0) {
+    SavedModelThumbnail(model, thumbnailRevision)
+    var open by remember(model.id) { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }) { Text("View 3D Model") }
+    if (open) PatientModelViewer(model, onDismiss = { open = false })
+}
+
+@Composable
+internal fun SavedModelThumbnail(model: PetBodyModel, thumbnailRevision: Int = 0) {
+    val cacheDir = LocalContext.current.cacheDir
     var image by remember(model.id, thumbnailRevision) { mutableStateOf<ImageBitmap?>(null) }
-    var glb by remember(model.id) { mutableStateOf<ByteArray?>(null) }
-    var opening by remember(model.id) { mutableStateOf(false) }
-    var error by remember(model.id) { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
     LaunchedEffect(model.id, thumbnailRevision) {
         try {
-            image = CaseVisualizationData.thumbnail(model)?.let { bytes ->
-                withContext(Dispatchers.Default) { decodeModelThumbnail(bytes)?.asImageBitmap() }
+            image = ModelFileCache.load(cacheDir, model, thumbnail = true) { bytes ->
+                withContext(Dispatchers.Default) { checkNotNull(decodeModelThumbnail(bytes)).asImageBitmap() }
             }
         } catch (e: CancellationException) {
             throw e
@@ -68,28 +72,7 @@ internal fun SavedModelPreview(model: PetBodyModel, thumbnailRevision: Int = 0) 
             contentScale = ContentScale.Fit
         )
     }
-    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-    OutlinedButton(enabled = !opening, onClick = {
-        if (opening) return@OutlinedButton
-        opening = true
-        error = ""
-        scope.launch {
-            try {
-                glb = CaseVisualizationData.download(model.object_path)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ModelStorageException) {
-                error = "Unable to download the saved model (HTTP ${e.status})."
-            } catch (_: Exception) {
-                error = "Unable to download the saved 3D model."
-            } finally {
-                opening = false
-            }
-        }
-    }) {
-        if (opening) SubmissionProgress("Downloading model...") else Text("View 3D Model")
-    }
-    glb?.let { PatientModelViewer(it, onDismiss = { glb = null }) }
+
 }
 
 internal fun decodeModelThumbnail(bytes: ByteArray): android.graphics.Bitmap? {

@@ -2,6 +2,17 @@ package com.jcm.vetterment.features.staff.patients
 
 import com.jcm.vetterment.features.components.SubmissionProgress
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.unit.dp
+import com.jcm.vetterment.supabase.CaseVisualizationData
+import com.jcm.vetterment.supabase.ModelFileCache
+import com.jcm.vetterment.supabase.ModelStorageException
+import com.jcm.vetterment.supabase.PetBodyModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.opengl.GLES20 as GL
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -29,35 +40,97 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.sqrt
 
-private enum class ModelState { Loading, Ready, Error }
+private const val TIMING_TAG = "PatientModelTiming"
+private fun now() = SystemClock.elapsedRealtime()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PatientModelViewer(glb: ByteArray, onDismiss: () -> Unit) {
+internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val context = LocalContext.current
         val background = MaterialTheme.colorScheme.surface.toArgb()
-        var state by remember { mutableStateOf(ModelState.Loading) }
-        val modelView = remember(context, background, glb) {
-            PatientModelView(context, background, glb) { state = it }
-        }
-        Scaffold(topBar = {
-            TopAppBar(
-                title = { Text("3D patient visualization") },
-                navigationIcon = { TextButton(onClick = onDismiss) { Text("Back") } },
-                actions = {
-                    TextButton(onClick = modelView::resetCamera, enabled = state == ModelState.Ready) {
-                        Text("Reset view")
+        var attempt by remember(model.id) { mutableIntStateOf(0) }
+        key(model.id, attempt) {
+            var stage by remember { mutableStateOf("Checking model access?") }
+            var error by remember { mutableStateOf<String?>(null) }
+            var mesh by remember { mutableStateOf<BodyMesh?>(null) }
+            val start = remember { now() }
+            var downloadMs by remember { mutableLongStateOf(0L) }
+            var parseMs by remember { mutableLongStateOf(0L) }
+            var downloaded by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                try {
+                    var downloadStart = 0L
+                    mesh = ModelFileCache.load(context.cacheDir, model, onDownload = { starting ->
+                        if (starting) downloadStart = now()
+                        withContext(Dispatchers.Main.immediate) {
+                            if (starting) {
+                                downloaded = true
+                                stage = "Downloading model?"
+                            } else {
+                                downloadMs = now() - downloadStart
+                            }
+                        }
+                    }) { bytes ->
+                        withContext(Dispatchers.Main.immediate) { stage = "Preparing model?" }
+                        val parseStart = now()
+                        try {
+                            withContext(Dispatchers.Default) {
+                                check(CaseVisualizationData.matchesModel(model.object_path, bytes))
+                                readBodyGlb(bytes)
+                            }
+                        } finally {
+                            withContext(Dispatchers.Main.immediate) { parseMs += now() - parseStart }
+                        }
+                    }
+                    stage = "Rendering model?"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ModelStorageException) {
+                    error = "Unable to access the saved model (HTTP ${e.status})."
+                } catch (_: Exception) {
+                    error = "Unable to load the saved 3D model."
+                }
+            }
+            val modelView = mesh?.let { body ->
+                remember(context, background, body) {
+                    PatientModelView(context, background, body) { initMs, frameMs ->
+                        if (initMs == null || frameMs == null) {
+                            error = "Unable to render the 3D model."
+                        } else if (stage.isNotEmpty()) {
+                            Log.i(TIMING_TAG, "source=${if (downloaded) "download" else "cache"} " +
+                                "download=${downloadMs}ms prepare=${parseMs}ms glInit=${initMs}ms " +
+                                "firstFrame=${frameMs}ms total=${now() - start}ms")
+                            stage = ""
+                        }
                     }
                 }
-            )
-        }) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                AndroidView(factory = { modelView }, modifier = Modifier.fillMaxSize())
-                when (state) {
-                    ModelState.Loading -> Surface { Box(Modifier.padding(androidx.compose.ui.unit.Dp(12f))) { SubmissionProgress("Loading model...") } }
-                    ModelState.Error -> Surface { Text("Unable to load the 3D model.") }
-                    ModelState.Ready -> Unit
+            }
+            Scaffold(topBar = {
+                TopAppBar(
+                    title = { Text("3D patient visualization") },
+                    navigationIcon = { TextButton(onClick = onDismiss) { Text("Back") } },
+                    actions = {
+                        TextButton(onClick = { modelView?.resetCamera() },
+                            enabled = stage.isEmpty() && error == null && modelView != null) {
+                            Text("Reset view")
+                        }
+                    }
+                )
+            }) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    if (modelView != null && error == null) {
+                        AndroidView(factory = { modelView }, modifier = Modifier.fillMaxSize())
+                    }
+                    val message = error
+                    if (message != null) {
+                        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(message, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { attempt++ }) { Text("Retry") }
+                        }
+                    } else if (stage.isNotEmpty()) {
+                        Surface { Box(Modifier.padding(12.dp)) { SubmissionProgress(stage) } }
+                    }
                 }
             }
         }
@@ -67,11 +140,11 @@ internal fun PatientModelViewer(glb: ByteArray, onDismiss: () -> Unit) {
 private class PatientModelView(
     context: Context,
     background: Int,
-    glb: ByteArray,
-    reportState: (ModelState) -> Unit
+    mesh: BodyMesh,
+    reportFrame: (Long?, Long?) -> Unit
 ) : GLSurfaceView(context), DefaultLifecycleObserver {
     private var owner: LifecycleOwner? = null
-    private val modelRenderer = BodyRenderer(glb, background) { state -> post { reportState(state) } }
+    private val modelRenderer = BodyRenderer(mesh, background) { initMs, frameMs -> post { reportFrame(initMs, frameMs) } }
     private var lastX = 0f
     private var lastY = 0f
     private var dragging = false
@@ -136,14 +209,15 @@ private class PatientModelView(
 }
 
 private class BodyRenderer(
-    private val glb: ByteArray,
+    private val body: BodyMesh,
     background: Int,
-    private val reportState: (ModelState) -> Unit
+    private val reportFrame: (Long?, Long?) -> Unit
 ) : GLSurfaceView.Renderer {
     private val red = (background shr 16 and 255) / 255f
     private val green = (background shr 8 and 255) / 255f
     private val blue = (background and 255) / 255f
-    private var mesh: BodyMesh? = null
+    private val viewCreatedAt = now()
+    private var initializedAt = viewCreatedAt
     private var program = 0
     private var aspect = 1f
     private var pitch = 12f
@@ -172,16 +246,15 @@ private class BodyRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        reportState(ModelState.Loading)
         GL.glClearColor(red, green, blue, 1f)
         GL.glEnable(GL.GL_DEPTH_TEST)
         firstFrame = true
         try {
-            mesh = mesh ?: readBodyGlb(glb)
             program = createProgram()
+            initializedAt = now()
         } catch (_: Exception) {
             program = 0
-            reportState(ModelState.Error)
+            reportFrame(null, null)
         }
     }
 
@@ -192,7 +265,6 @@ private class BodyRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         GL.glClear(GL.GL_COLOR_BUFFER_BIT or GL.GL_DEPTH_BUFFER_BIT)
-        val body = mesh ?: return
         if (program == 0) return
         // A normalized bounding sphere stays in view at the reset zoom, even in portrait.
         val verticalHalfAngle = Math.toRadians(22.5)
@@ -222,7 +294,12 @@ private class BodyRenderer(
         GL.glDrawElements(GL.GL_TRIANGLES, body.indexCount, GL.GL_UNSIGNED_SHORT, body.indices)
         if (firstFrame) {
             firstFrame = false
-            reportState(if (GL.glGetError() == GL.GL_NO_ERROR) ModelState.Ready else ModelState.Error)
+            GL.glFinish()
+            if (GL.glGetError() == GL.GL_NO_ERROR) {
+                reportFrame(initializedAt - viewCreatedAt, now() - initializedAt)
+            } else {
+                reportFrame(null, null)
+            }
         }
     }
 
