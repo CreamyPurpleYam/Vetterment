@@ -89,7 +89,7 @@ object GetAppointmentData {
         }
     }
 
-    suspend fun getAllAppointments(): List<Appointment> {
+    suspend fun getAllAppointments(reportFailure: Boolean = false): List<Appointment> {
         return try {
             SupabaseClient.client
                 .from("appointments")
@@ -99,13 +99,15 @@ object GetAppointmentData {
                 }
                 .decodeList<Appointment>()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyList()
         }
     }
 
     suspend fun getAppointmentsForOwner(
-        ownerId: String
+        ownerId: String,
+        reportFailure: Boolean = false
     ): List<Appointment> {
         if (ownerId.isBlank()) return emptyList()
 
@@ -118,6 +120,7 @@ object GetAppointmentData {
                 }
                 .decodeList<Appointment>()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyList()
         }

@@ -13,143 +13,67 @@ import androidx.navigation.NavController
 import com.jcm.vetterment.features.data_models.Appointment
 import com.jcm.vetterment.features.staff.StaffScaffold
 import com.jcm.vetterment.navigation.AppointmentRoutes
-import com.jcm.vetterment.supabase.GetAppointmentData
+import com.jcm.vetterment.supabase.*
+import com.jcm.vetterment.features.components.*
+import com.jcm.vetterment.features.data_models.Pet
+import com.jcm.vetterment.features.data_models.Profile
+import androidx.compose.runtime.saveable.rememberSaveable
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
 @Composable
-fun AppointmentsScreen(navController: NavController) {
+fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false) {
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf("") }
+    var pets by remember { mutableStateOf<Map<String, Pet>>(emptyMap()) }
+    var owners by remember { mutableStateOf<Map<String, Profile>>(emptyMap()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var day by rememberSaveable(todayOnly) { mutableStateOf(if (todayOnly) "Today" else "Any day") }
+    var type by rememberSaveable { mutableStateOf("All types") }
+    var status by rememberSaveable { mutableStateOf("All statuses") }
 
     LaunchedEffect(Unit) {
-        isLoading = true
-        errorMessage = ""
         try {
-            appointments = GetAppointmentData.getAllAppointments()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            errorMessage = "Unable to load appointments."
+            appointments = GetAppointmentData.getAllAppointments(reportFailure = true)
+            pets = appointments.map { it.pet_id }.distinct().chunked(50).fold(emptyMap()) { rows, ids ->
+                rows + GetPetData.getPetsByIds(ids)
+            }
+            owners = appointments.map { it.owner_id }.distinct().chunked(50).fold(emptyMap()) { rows, ids ->
+                rows + GetProfileData.getProfilesByIds(ids, reportFailure = true)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = "Unable to load appointments."
         } finally {
-            isLoading = false
+            loading = false
         }
     }
-
-    AppointmentsContent(
-        navController = navController,
-        appointments = appointments,
-        isLoading = isLoading,
-        errorMessage = errorMessage,
-        onAppointmentClick = {
-            it.id?.let { id -> navController.navigate(AppointmentRoutes.appointmentDetail(id)) }
-        }
-    )
-}
-
-// ─── UI layer ─────────────────────────────────────────────────────────────────
-
-@Composable
-fun AppointmentsContent(
-    navController: NavController,
-    appointments: List<Appointment>,
-    isLoading: Boolean,
-    errorMessage: String,
-    onAppointmentClick: (Appointment) -> Unit
-) {
-    val pending     = appointments.filter { it.status == "PENDING" }
-    val confirmed   = appointments.filter { it.status == "CONFIRMED" }
-    val checkedIn   = appointments.filter { it.status == "CHECKED_IN" }
-    val rescheduled = appointments.filter { it.status == "RESCHEDULED" }
-    val completed   = appointments.filter { it.status == "COMPLETED" }
-    val cancelled   = appointments.filter { it.status == "CANCELLED" }
-    val noShow      = appointments.filter { it.status == "NO_SHOW" }
-
-    StaffScaffold(navController = navController) { innerPadding ->
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 16.dp)
-        ) {
-            Text("Appointments", style = MaterialTheme.typography.headlineMedium)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                return@StaffScaffold
-            }
-
-            if (appointments.isEmpty()) {
-                Text(
-                    "No appointments yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                return@StaffScaffold
-            }
-
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 80.dp)
-            ) {
-                // Checked in — needs immediate action
-                if (checkedIn.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Checked In", checkedIn.size) }
-                    items(checkedIn) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
+    val filtered = appointments.filter {
+        (day != "Today" || it.appointment_date == clinicDate() && it.status !in setOf("CANCELLED", "NO_SHOW")) &&
+            (type == "All types" || it.appointment_type == type) &&
+            (status == "All statuses" || it.status == status) &&
+            matchesSearch(query, pets[it.pet_id]?.name, owners[it.owner_id]?.full_name,
+                it.appointment_type, it.status, it.appointment_date, it.reason)
+    }
+    var visible by remember(query, day, type, status) { mutableIntStateOf(25) }
+    StaffScaffold(navController) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            ListSearch(query, { query = it }, "Search pet, owner or appointment")
+            ListFilters(listOf("Any day", "Today"), day) { day = it }
+            ListFilters(listOf("All types") + appointments.map { it.appointment_type }.distinct(), type) { type = it }
+            ListFilters(listOf("All statuses") + appointments.map { it.status }.distinct(), status) { status = it }
+            ListStatus(loading, error, filtered.isEmpty(), "No appointments match these filters.")
+            if (!loading && error.isEmpty()) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered.take(visible)) { appointment ->
+                        AppointmentCard(appointment, petName = pets[appointment.pet_id]?.name,
+                            ownerName = owners[appointment.owner_id]?.full_name) {
+                            appointment.id?.let { navController.navigate(AppointmentRoutes.appointmentDetail(it)) }
+                        }
                     }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                // Pending — needs staff review
-                if (pending.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Pending", pending.size) }
-                    items(pending) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                if (confirmed.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Confirmed", confirmed.size) }
-                    items(confirmed) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                if (rescheduled.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Rescheduled", rescheduled.size) }
-                    items(rescheduled) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                if (completed.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Completed", completed.size) }
-                    items(completed) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                if (cancelled.isNotEmpty()) {
-                    item { AppointmentSectionHeader("Cancelled", cancelled.size) }
-                    items(cancelled) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
-                if (noShow.isNotEmpty()) {
-                    item { AppointmentSectionHeader("No Show", noShow.size) }
-                    items(noShow) { appt ->
-                        AppointmentCard(appointment = appt, onClick = { onAppointmentClick(appt) })
-                    }
+                    loadMoreItems(visible, filtered.size) { visible += 25 }
                 }
             }
         }
@@ -157,29 +81,7 @@ fun AppointmentsContent(
 }
 
 @Composable
-private fun AppointmentSectionHeader(title: String, count: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Text(
-            text = "$count",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-fun AppointmentCard(appointment: Appointment, onClick: () -> Unit) {
+fun AppointmentCard(appointment: Appointment, petName: String? = null, ownerName: String? = null, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -192,6 +94,8 @@ fun AppointmentCard(appointment: Appointment, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                petName?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+                ownerName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 Text(
                     text = appointment.appointment_type
                         .lowercase()

@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.branchmanager
 
+import com.jcm.vetterment.features.components.submissionDialogProperties
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -84,8 +85,9 @@ fun VetSchedulesScreen(navController: NavController) {
     }
 
     fun saveSchedule(schedule: VetSchedule) {
+        if (isSaving || isDeleting) return
+        isSaving = true
         scope.launch {
-            isSaving = true
             saveError = ""
             val result = GetScheduleData.saveSchedule(schedule)
             if (result.isSuccess) {
@@ -100,8 +102,9 @@ fun VetSchedulesScreen(navController: NavController) {
     }
 
     fun deleteSchedule(schedule: VetSchedule) {
+        if (isSaving || isDeleting) return
+        isDeleting = true
         scope.launch {
-            isDeleting = true
             deleteError = ""
             try {
                 if (GetScheduleData.deleteSchedule(schedule.id ?: "")) {
@@ -125,7 +128,7 @@ fun VetSchedulesScreen(navController: NavController) {
         vets = vets,
         isLoading = isLoading,
         errorMessage = errorMessage,
-        isManager = Roles.isStaffManager(currentRole),
+        isManager = Roles.isHeadVet(currentRole),
         showAddDialog = showAddDialog,
         editingSchedule = editingSchedule,
         isSaving = isSaving,
@@ -304,7 +307,8 @@ fun VetSchedulesContent(
     // Delete Dialog
     if (scheduleToDelete != null) {
         AlertDialog(
-            onDismissRequest = onDeleteDismiss,
+            onDismissRequest = { if (!isDeleting) onDeleteDismiss() },
+            properties = submissionDialogProperties(isDeleting),
             title = { Text("Remove Schedule") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -454,6 +458,7 @@ private fun AddScheduleDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = submissionDialogProperties(isSaving),
         title = { Text(if (editing == null) "Add Schedule" else "Edit Schedule") },
         text = {
             Column(

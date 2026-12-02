@@ -1,5 +1,9 @@
 package com.jcm.vetterment.features.auth
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.activity.compose.BackHandler
+import com.jcm.vetterment.features.components.validEmail
 import com.jcm.vetterment.R
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -29,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -44,7 +47,6 @@ import com.jcm.vetterment.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.postgrest.from
-import com.jcm.vetterment.features.data_models.Profile
 
 @Composable
 fun RegisterScreen( //Logic Layer
@@ -55,6 +57,8 @@ fun RegisterScreen( //Logic Layer
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
+    var isRegistering by remember { mutableStateOf(false) }
+    BackHandler(enabled = isRegistering) {}
     val cleanedEmail = email.trim().lowercase()
 
     val scope = rememberCoroutineScope()
@@ -64,6 +68,7 @@ fun RegisterScreen( //Logic Layer
         email = email,
         password = password,
         errorMessage = errorMessage,
+        isRegistering = isRegistering,
 
         onFullNameChange = {
             fullName = it
@@ -83,24 +88,27 @@ fun RegisterScreen( //Logic Layer
         },
 
         onRegisterClick = {
+            if (isRegistering) return@RegisterContent
             errorMessage = ""
             val formattedName = formatName(fullName)
 
             when {
                 formattedName.isBlank() ->
                     errorMessage = "Please enter your full name"
-                email.isBlank() ->
-                    errorMessage = "Please enter your email"
+                !validEmail(cleanedEmail) ->
+                    errorMessage = "Please enter a valid email"
                 password.length < 8 ->
                     errorMessage = "Password must be at least 8 characters"
                 password != confirmPassword ->
                     errorMessage = "Passwords do not match"
                 else -> {
+                    isRegistering = true
+                    val submittedPassword = password
                     scope.launch {
                         try {
                             SupabaseClient.client.auth.signUpWith(Email){
                                 this.email = cleanedEmail
-                                this.password = password
+                                this.password = submittedPassword
                             }
                             val user =
                                 SupabaseClient.client.auth.currentUserOrNull()
@@ -120,17 +128,17 @@ fun RegisterScreen( //Logic Layer
                                 return@launch
                             }
 
-                            val profile = Profile(
-                                id = user.id,
-                                full_name = formattedName,
-                                email = cleanedEmail,
-                                role = "pet_owner"
-                            )
-
                             try {
                                 SupabaseClient.client
                                     .from("profiles")
-                                    .insert(profile)
+                                    .insert(
+                                        mapOf(
+                                            "id" to user.id,
+                                            "full_name" to formattedName,
+                                            "email" to cleanedEmail,
+                                            "role" to "pet_owner"
+                                        )
+                                    )
                             } catch (e: Exception) {
                                 // The auth user exists now, but has no profile
                                 // row — registering again is impossible, so the
@@ -158,8 +166,8 @@ fun RegisterScreen( //Logic Layer
                                 else ->
                                     "Something went wrong. Please try again."
                             }
-                            /*e.printStackTrace() //debug
-                            errorMessage = e.message ?: "Unknown error"*/
+                        } finally {
+                            isRegistering = false
                         }
                     }
                 }
@@ -184,14 +192,15 @@ fun RegisterContent(
     onPasswordChange: (String) -> Unit,
     onConfirmPasswordChange: (String) -> Unit,
     onRegisterClick: () -> Unit,
-    onLoginClick: () -> Unit
+    onLoginClick: () -> Unit,
+    isRegistering: Boolean = false
 ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
     ) {
-        val headerHeight = maxHeight * 0.36f
+        val headerHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.36f).dp
 
         Column(
             modifier = Modifier
@@ -242,6 +251,7 @@ fun RegisterContent(
                 VettermentOutlinedTextField(
                     value = email,
                     onValueChange = onEmailChange,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     label = "Email"
                 )
 
@@ -252,7 +262,7 @@ fun RegisterContent(
                     onValueChange = onPasswordChange,
                     label = "Password",
                     isPassword = true,
-                    visualTransformation = PasswordVisualTransformation()
+                    enabled = !isRegistering
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -262,21 +272,23 @@ fun RegisterContent(
                     onValueChange = onConfirmPasswordChange,
                     label = "Confirm Password",
                     isPassword = true,
-                    visualTransformation = PasswordVisualTransformation()
+                    enabled = !isRegistering
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
 
                 VettermentButton(
-                    text = "REGISTER",
-                    onClick = onRegisterClick
+                    text = if (isRegistering) "Registering..." else "REGISTER",
+                    onClick = onRegisterClick,
+                    enabled = !isRegistering,
+                    loading = isRegistering
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
                 VettermentBody(
                     text = "Already have an account? Login",
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.clickable(enabled = !isRegistering) {
                         onLoginClick()
                     }
                 )

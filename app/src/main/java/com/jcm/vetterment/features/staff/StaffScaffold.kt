@@ -1,123 +1,135 @@
 package com.jcm.vetterment.features.staff
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MedicalServices
-import androidx.compose.material.icons.filled.Medication
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MedicalServices
-import androidx.compose.material.icons.outlined.Medication
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
-import com.jcm.vetterment.navigation.CaseRoutes
-import com.jcm.vetterment.navigation.StaffRoutes
+import com.jcm.vetterment.navigation.*
+import com.jcm.vetterment.supabase.SupabaseClient
+import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.launch
 
-// ─── Nav item model ───────────────────────────────────────────────────────────
+private data class StaffNavItem(val label: String, val route: String, val icon: ImageVector)
 
-private data class StaffNavItem(
-    val label: String,
-    val route: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-)
-
-private val staffNavItems = listOf(
-    StaffNavItem(
-        label = "Dashboard",
-        route = StaffRoutes.Dashboard,
-        selectedIcon = Icons.Filled.Home,
-        unselectedIcon = Icons.Outlined.Home
-    ),
-    StaffNavItem(
-        label = "Patients",
-        route = StaffRoutes.Patients,
-        selectedIcon = Icons.Filled.MedicalServices,
-        unselectedIcon = Icons.Outlined.MedicalServices
-    ),
-    StaffNavItem(
-        label = "Cases",
-        route = CaseRoutes.Cases,
-        selectedIcon = Icons.Filled.DateRange,
-        unselectedIcon = Icons.Outlined.DateRange
-    ),
-    StaffNavItem(
-        label = "Appointments",
-        route = StaffRoutes.Appointments,
-        selectedIcon = Icons.Filled.CalendarMonth,
-        unselectedIcon = Icons.Outlined.CalendarMonth
-    ),
-    StaffNavItem(
-        label = "Profile",
-        route = StaffRoutes.Profile,
-        selectedIcon = Icons.Filled.Person,
-        unselectedIcon = Icons.Outlined.Person
-    )
-)
-
-// ─── Scaffold ─────────────────────────────────────────────────────────────────
-
-/**
- * Shared scaffold for all staff-side screens.
- *
- * Usage:
- *   StaffScaffold(navController = navController) { innerPadding ->
- *       YourScreenContent(modifier = Modifier.padding(innerPadding))
- *   }
- *
- * Pass [floatingActionButton] to show a FAB on screens that need one.
- */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StaffScaffold(
     navController: NavController,
     floatingActionButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
+    val entry by navController.currentBackStackEntryAsState()
+    val route = entry?.destination?.route
+    val admin = route?.startsWith("admin_") == true ||
+        runCatching { navController.getBackStackEntry(AdminRoutes.Dashboard) }.isSuccess
+    val head = route?.startsWith("head_vet_") == true ||
+        runCatching { navController.getBackStackEntry(HeadVetRoutes.Dashboard) }.isSuccess
+    val home = when {
+        admin -> AdminRoutes.Dashboard
+        head -> HeadVetRoutes.Dashboard
+        else -> StaffRoutes.Dashboard
+    }
+    val tabs = buildList {
+        add(StaffNavItem("Home", home, Icons.Default.Home))
+        if (admin) {
+            add(StaffNavItem("Employees", AdminRoutes.Employees, Icons.Default.Group))
+        } else {
+            add(StaffNavItem("Appointments", StaffRoutes.Appointments, Icons.Default.CalendarMonth))
+            add(StaffNavItem("Patients", StaffRoutes.Patients, Icons.Default.MedicalServices))
+            if (head) add(StaffNavItem("Staff", HeadVetRoutes.StaffList, Icons.Default.Group))
+        }
+    }
+    val selectedRoute = when (route) {
+        HeadVetRoutes.Patients, StaffRoutes.PatientList -> StaffRoutes.Patients
+        HeadVetRoutes.Appointments, StaffRoutes.AppointmentList -> StaffRoutes.Appointments
+        AdminRoutes.EmployeeList -> AdminRoutes.Employees
+        else -> route
+    }
+    val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
+    var signOutError by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(tabs.firstOrNull { it.route == selectedRoute }?.label ?: when (route) {
+                        StaffRoutes.Profile, AdminRoutes.Profile, HeadVetRoutes.Profile -> "Profile settings"
+                        HeadVetRoutes.Schedules -> "Vet schedules"
+                        CaseRoutes.Cases -> "Clinical cases"
+                        else -> "VETterment"
+                    })
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.AccountCircle, contentDescription = "Profile menu")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("Profile settings") }, onClick = {
+                                menuOpen = false
+                                navController.navigate(if (admin) AdminRoutes.Profile else StaffRoutes.Profile) {
+                                    launchSingleTop = true
+                                }
+                            })
+                            DropdownMenuItem(text = { Text("Sign out") }, onClick = {
+                                menuOpen = false
+                                scope.launch {
+                                    try {
+                                        SupabaseClient.client.auth.signOut()
+                                        navController.navigate("login") {
+                                            popUpTo(navController.graph.id) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    } catch (_: Exception) {
+                                        signOutError = true
+                                    }
+                                }
+                            })
+                        }
+                    }
+                }
+            )
+        },
         bottomBar = {
             NavigationBar {
-                staffNavItems.forEach { item ->
-                    val selected = currentRoute == item.route
+                tabs.forEach { tab ->
                     NavigationBarItem(
-                        selected = selected,
+                        selected = tab.route == selectedRoute,
                         onClick = {
-                            if (!selected) {
-                                navController.navigate(item.route) {
-                                    popUpTo(StaffRoutes.Dashboard) {
-                                        saveState = true
-                                    }
+                            if (tab.route != selectedRoute) {
+                                navController.navigate(tab.route) {
+                                    popUpTo(home) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             }
                         },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon
-                                else item.unselectedIcon,
-                                contentDescription = item.label
-                            )
-                        },
-                        label = { Text(item.label) }
+                        icon = { Icon(tab.icon, contentDescription = null) },
+                        label = { Text(tab.label) }
                     )
                 }
             }
         },
-        floatingActionButton = floatingActionButton
-    ) { innerPadding ->
-        content(innerPadding)
+        floatingActionButton = floatingActionButton,
+        content = content
+    )
+    if (signOutError) {
+        AlertDialog(
+            onDismissRequest = { signOutError = false },
+            title = { Text("Unable to sign out") },
+            text = { Text("Check your connection and try again.") },
+            confirmButton = { TextButton(onClick = { signOutError = false }) { Text("OK") } }
+        )
     }
 }

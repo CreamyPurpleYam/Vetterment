@@ -18,17 +18,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.jcm.vetterment.features.auth.formatName
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
+import com.jcm.vetterment.navigation.AdminRoutes
 import com.jcm.vetterment.navigation.HeadVetRoutes
+import com.jcm.vetterment.features.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.jcm.vetterment.supabase.GetProfileData
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
 @Composable
-fun StaffListScreen(navController: NavController) {
+fun StaffListScreen(navController: NavController, admin: Boolean = false, initialStatus: String = "All accounts") {
     var staff by remember { mutableStateOf<List<Profile>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf("") }
@@ -42,11 +46,11 @@ fun StaffListScreen(navController: NavController) {
     var isEditing by remember { mutableStateOf(false) }
     var editError by remember { mutableStateOf("") }
 
-    // Delete dialog state
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var deletingProfile by remember { mutableStateOf<Profile?>(null) }
-    var isDeleting by remember { mutableStateOf(false) }
-    var deleteError by remember { mutableStateOf("") }
+    // Deactivate dialog state
+    var showDeactivateDialog by remember { mutableStateOf(false) }
+    var deactivatingProfile by remember { mutableStateOf<Profile?>(null) }
+    var isDeactivating by remember { mutableStateOf(false) }
+    var deactivateError by remember { mutableStateOf("") }
 
     val scope = rememberCoroutineScope()
 
@@ -55,7 +59,7 @@ fun StaffListScreen(navController: NavController) {
             isLoading = true
             errorMessage = ""
             try {
-                staff = GetProfileData.getAllStaff()
+                staff = GetProfileData.getAllStaff(reportFailure = true)
             } catch (e: Exception) {
                 e.printStackTrace()
                 errorMessage = "Unable to load staff."
@@ -65,25 +69,16 @@ fun StaffListScreen(navController: NavController) {
         }
     }
 
+    val entry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(entry) {
+        if (entry?.savedStateHandle?.remove<Boolean>("staffCreated") == true) refreshStaff()
+    }
+
     // Load current user ID once
     LaunchedEffect(Unit) {
         val profile = GetProfileData.getCurrentProfile()
         currentUserId = profile?.id
         refreshStaff()
-    }
-
-    // Refresh staff list when returning to this screen from CreateStaffScreen
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
-    var lastRoute by remember { mutableStateOf(currentRoute) }
-
-    LaunchedEffect(currentRoute) {
-        // If we're on staff list and came from create staff screen, refresh
-        if (currentRoute == HeadVetRoutes.StaffList &&
-            lastRoute == HeadVetRoutes.CreateStaffAccount) {
-            refreshStaff()
-        }
-        lastRoute = currentRoute
     }
 
     // Edit staff
@@ -95,12 +90,12 @@ fun StaffListScreen(navController: NavController) {
                 fullName = editFullName.trim().takeIf { it.isNotBlank() },
                 role = editRole.trim().takeIf { it.isNotBlank() }
             )
-            if (result.isSuccess) {
+            if (result.getOrNull() == true) {
                 showEditDialog = false
                 editError = ""
                 refreshStaff()
             } else {
-                editError = result.exceptionOrNull()?.message ?: "Failed to update staff."
+                editError = "Unable to update this employee. Check the name and role and try again."
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -110,34 +105,36 @@ fun StaffListScreen(navController: NavController) {
         }
     }
 
-    // Delete staff
-    LaunchedEffect(isDeleting) {
-        if (!isDeleting || deletingProfile == null) return@LaunchedEffect
+    // Deactivate staff
+    LaunchedEffect(isDeactivating) {
+        if (!isDeactivating || deactivatingProfile == null) return@LaunchedEffect
         try {
-            val success = GetProfileData.deleteStaffProfile(deletingProfile!!.id)
+            val success = GetProfileData.deactivateStaffProfile(deactivatingProfile!!.id)
             if (success) {
-                showDeleteDialog = false
-                deleteError = ""
+                showDeactivateDialog = false
+                deactivateError = ""
                 refreshStaff()
             } else {
-                deleteError = "Failed to delete staff."
+                deactivateError = "Unable to deactivate this employee."
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            deleteError = "Something went wrong."
+            deactivateError = "Something went wrong."
         } finally {
-            isDeleting = false
+            isDeactivating = false
         }
     }
 
     StaffListContent(
         navController = navController,
         staff = staff,
+        admin = admin,
+        initialStatus = initialStatus,
         isLoading = isLoading,
         errorMessage = errorMessage,
         currentUserId = currentUserId,
         onCreateClick = {
-            navController.navigate(HeadVetRoutes.CreateStaffAccount)
+            navController.navigate(AdminRoutes.CreateStaffAccount)
         },
         onEditClick = { profile ->
             editingProfile = profile
@@ -145,26 +142,26 @@ fun StaffListScreen(navController: NavController) {
             editRole = profile.role
             showEditDialog = true
         },
-        onDeleteClick = { profile ->
-            deletingProfile = profile
-            showDeleteDialog = true
+        onDeactivateClick = { profile ->
+            deactivatingProfile = profile
+            showDeactivateDialog = true
         },
         showEditDialog = showEditDialog,
-        showDeleteDialog = showDeleteDialog,
+        showDeactivateDialog = showDeactivateDialog,
         editingProfile = editingProfile,
-        deletingProfile = deletingProfile,
+        deactivatingProfile = deactivatingProfile,
         editFullName = editFullName,
         editRole = editRole,
         onEditFullNameChange = { editFullName = it; editError = "" },
         onEditRoleChange = { editRole = it; editError = "" },
         isEditing = isEditing,
-        isDeleting = isDeleting,
+        isDeactivating = isDeactivating,
         editError = editError,
-        deleteError = deleteError,
+        deactivateError = deactivateError,
         onEditDismiss = { showEditDialog = false; editError = "" },
-        onDeleteDismiss = { showDeleteDialog = false; deleteError = "" },
+        onDeactivateDismiss = { showDeactivateDialog = false; deactivateError = "" },
         onEditConfirm = { isEditing = true },
-        onDeleteConfirm = { isDeleting = true }
+        onDeactivateConfirm = { isDeactivating = true }
     )
 }
 
@@ -175,39 +172,51 @@ fun StaffListScreen(navController: NavController) {
 fun StaffListContent(
     navController: NavController,
     staff: List<Profile>,
+    admin: Boolean,
+    initialStatus: String,
     isLoading: Boolean,
     errorMessage: String,
     currentUserId: String?,
     onCreateClick: () -> Unit,
     onEditClick: (Profile) -> Unit,
-    onDeleteClick: (Profile) -> Unit,
+    onDeactivateClick: (Profile) -> Unit,
     showEditDialog: Boolean,
-    showDeleteDialog: Boolean,
+    showDeactivateDialog: Boolean,
     editingProfile: Profile?,
-    deletingProfile: Profile?,
+    deactivatingProfile: Profile?,
     editFullName: String,
     editRole: String,
     onEditFullNameChange: (String) -> Unit,
     onEditRoleChange: (String) -> Unit,
     isEditing: Boolean,
-    isDeleting: Boolean,
+    isDeactivating: Boolean,
     editError: String,
-    deleteError: String,
+    deactivateError: String,
     onEditDismiss: () -> Unit,
-    onDeleteDismiss: () -> Unit,
+    onDeactivateDismiss: () -> Unit,
     onEditConfirm: () -> Unit,
-    onDeleteConfirm: () -> Unit
+    onDeactivateConfirm: () -> Unit
 ) {
-    val vets         = staff.filter { it.role == Roles.VET }
-    val clinical     = staff.filter { it.role == Roles.CLINICAL_STAFF }
-    val headVets     = staff.filter { it.role == Roles.HEAD_VET }
+    var query by rememberSaveable { mutableStateOf("") }
+    var role by rememberSaveable { mutableStateOf("All roles") }
+    var account by rememberSaveable(initialStatus) { mutableStateOf(initialStatus) }
+    val matching = staff.filter {
+        matchesSearch(query, it.full_name, it.email) &&
+            (role == "All roles" || Roles.displayName(it.role) == role) &&
+            (!admin || account == "All accounts" || (account == "Active") == (it.deactivated_at == null))
+    }
+    var visible by remember(query, role, account) { mutableIntStateOf(25) }
+    val page = matching.sortedWith(compareBy({ it.role }, { it.full_name.lowercase() })).take(visible)
+    val vets = page.filter { it.role == Roles.VET }
+    val clinical = page.filter { it.role == Roles.CLINICAL_STAFF }
+    val headVets = page.filter { it.role == Roles.HEAD_VET }
 
     val roles = Roles.EDITABLE_STAFF_ROLES.map { it to Roles.displayName(it) }
 
     BranchManagerScaffold(
         navController = navController,
         floatingActionButton = {
-            FloatingActionButton(onClick = onCreateClick) {
+            if (admin) FloatingActionButton(onClick = onCreateClick) {
                 Icon(Icons.Default.Add, contentDescription = "Create staff account")
             }
         }
@@ -218,29 +227,16 @@ fun StaffListContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Text("Staff", style = MaterialTheme.typography.headlineMedium)
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-                Spacer(modifier = Modifier.height(8.dp))
+            ListSearch(query, { query = it }, "Search employee name or email")
+            ListFilters(listOf("All roles", "Head Veterinarian", "Veterinarian", "Clinical Staff"), role) { role = it }
+            if (admin) {
+                ListFilters(listOf("All accounts", "Active", "Inactive"), account) { account = it }
+            } else {
+                TextButton(onClick = { navController.navigate(HeadVetRoutes.Schedules) }) { Text("Manage schedules") }
             }
 
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                return@BranchManagerScaffold
-            }
-
-            if (staff.isEmpty()) {
-                Text(
-                    "No staff accounts yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                return@BranchManagerScaffold
-            }
+            ListStatus(isLoading, errorMessage, matching.isEmpty(), "No employees match these filters.")
+            if (isLoading || errorMessage.isNotBlank() || matching.isEmpty()) return@BranchManagerScaffold
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -252,8 +248,8 @@ fun StaffListContent(
                         StaffCard(
                             profile = profile,
                             onEditClick = { onEditClick(profile) },
-                            onDeleteClick = { onDeleteClick(profile) },
-                            isDeletable = profile.id != currentUserId
+                            onDeactivateClick = { onDeactivateClick(profile) },
+                            canManage = admin && profile.id != currentUserId && profile.deactivated_at == null
                         )
                     }
                     item { Spacer(Modifier.height(8.dp)) }
@@ -264,8 +260,8 @@ fun StaffListContent(
                         StaffCard(
                             profile = profile,
                             onEditClick = { onEditClick(profile) },
-                            onDeleteClick = { onDeleteClick(profile) },
-                            isDeletable = profile.id != currentUserId
+                            onDeactivateClick = { onDeactivateClick(profile) },
+                            canManage = admin && profile.id != currentUserId && profile.deactivated_at == null
                         )
                     }
                     item { Spacer(Modifier.height(8.dp)) }
@@ -276,11 +272,12 @@ fun StaffListContent(
                         StaffCard(
                             profile = profile,
                             onEditClick = { onEditClick(profile) },
-                            onDeleteClick = { onDeleteClick(profile) },
-                            isDeletable = profile.id != currentUserId
+                            onDeactivateClick = { onDeactivateClick(profile) },
+                            canManage = admin && profile.id != currentUserId && profile.deactivated_at == null
                         )
                     }
                 }
+                loadMoreItems(visible, matching.size) { visible += 25 }
             }
         }
     }
@@ -288,7 +285,8 @@ fun StaffListContent(
     // Edit Dialog
     if (showEditDialog && editingProfile != null) {
         AlertDialog(
-            onDismissRequest = onEditDismiss,
+            onDismissRequest = { if (!isEditing) onEditDismiss() },
+            properties = submissionDialogProperties(isEditing),
             title = { Text("Edit Staff") },
             text = {
                 Column(
@@ -360,31 +358,32 @@ fun StaffListContent(
         )
     }
 
-    // Delete Dialog
-    if (showDeleteDialog && deletingProfile != null) {
+    // Deactivate Dialog
+    if (showDeactivateDialog && deactivatingProfile != null) {
         AlertDialog(
-            onDismissRequest = onDeleteDismiss,
-            title = { Text("Delete Staff") },
+            onDismissRequest = { if (!isDeactivating) onDeactivateDismiss() },
+            properties = submissionDialogProperties(isDeactivating),
+            title = { Text("Deactivate Staff") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (deleteError.isNotBlank()) {
-                        Text(deleteError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (deactivateError.isNotBlank()) {
+                        Text(deactivateError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("Are you sure you want to delete ${deletingProfile!!.full_name} (${deletingProfile!!.email})? This action cannot be undone.")
-                    Text("Note: This will permanently remove their account.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Deactivate ${deactivatingProfile!!.full_name} (${deactivatingProfile!!.email})?")
+                    Text("The employee will lose access. Their records will be kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDeleteConfirm, enabled = !isDeleting) {
-                    if (isDeleting) {
+                TextButton(onClick = onDeactivateConfirm, enabled = !isDeactivating) {
+                    if (isDeactivating) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.error)
                     } else {
-                        Text("Delete", style = MaterialTheme.typography.labelLarge.copy(color = MaterialTheme.colorScheme.error))
+                        Text("Deactivate", style = MaterialTheme.typography.labelLarge.copy(color = MaterialTheme.colorScheme.error))
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDeleteDismiss, enabled = !isDeleting) { Text("Cancel") }
+                TextButton(onClick = onDeactivateDismiss, enabled = !isDeactivating) { Text("Cancel") }
             }
         )
     }
@@ -415,8 +414,8 @@ private fun StaffSectionHeader(title: String, count: Int) {
 fun StaffCard(
     profile: Profile,
     onEditClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    isDeletable: Boolean = true
+    onDeactivateClick: () -> Unit,
+    canManage: Boolean = true
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -462,7 +461,7 @@ fun StaffCard(
                 color = MaterialTheme.colorScheme.secondaryContainer
             ) {
                 Text(
-                    text = Roles.displayName(profile.role),
+                    text = Roles.displayName(profile.role) + if (profile.deactivated_at != null) " (Inactive)" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -471,18 +470,18 @@ fun StaffCard(
 
             // Action buttons
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(onClick = onEditClick) {
+                if (canManage) IconButton(onClick = onEditClick) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Edit Staff",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-                if (isDeletable) {
-                    IconButton(onClick = onDeleteClick) {
+                if (canManage) {
+                    IconButton(onClick = onDeactivateClick) {
                         Icon(
                             imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Staff",
+                            contentDescription = "Deactivate Staff",
                             tint = MaterialTheme.colorScheme.error
                         )
                     }

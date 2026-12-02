@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.staff.patients
 
+import com.jcm.vetterment.features.staff.cases.PatientModelPreview
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,11 +22,16 @@ import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.staff.cases.CaseStages
 import com.jcm.vetterment.navigation.CaseRoutes
+import com.jcm.vetterment.features.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.components.DatePickerField
 import com.jcm.vetterment.features.components.TimePickerField
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetPetData
+import com.jcm.vetterment.supabase.GetMedicationData
+import com.jcm.vetterment.supabase.clinicDate
 import com.jcm.vetterment.supabase.GetProfileData
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Edit
@@ -35,6 +42,7 @@ fun PetDetailsScreen(
     petId: String,
     navController: NavController
 ) {
+    var clinicalRole by remember { mutableStateOf<String?>(null) }
     var pet by remember { mutableStateOf<Pet?>(null) }
     var owner by remember { mutableStateOf<Profile?>(null) }
     var cases by remember { mutableStateOf<List<Case>>(emptyList()) }
@@ -46,18 +54,22 @@ fun PetDetailsScreen(
     var isSchedulingFollowUp by remember { mutableStateOf(false) }
     var followUpSuccess by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var editWriteError by remember { mutableStateOf("") }
+    var followUpError by remember { mutableStateOf("") }
+    BackHandler(enabled = isSaving || isSchedulingFollowUp) {}
 
     LaunchedEffect(petId) {
         isLoading = true
         errorMessage = ""
         try {
-            val fetchedPet = GetPetData.getPetById(petId)
+            clinicalRole = GetProfileData.getCurrentRole()
+            val fetchedPet = GetPetData.getPetById(petId, includeInactive = true)
             if (fetchedPet == null) {
                 errorMessage = "Patient not found."
             } else {
                 pet = fetchedPet
                 owner = GetProfileData.getProfileById(fetchedPet.owner_id)
-                cases = GetCaseData.getCasesForPet(petId)
+                cases = GetCaseData.getCasesForPet(petId, reportFailure = true)
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -72,13 +84,17 @@ fun PetDetailsScreen(
         ScheduleFollowUpDialog(
             petName = pet!!.name,
             isScheduling = isSchedulingFollowUp,
+            writeError = followUpError,
             onDismiss = {
                 showFollowUpDialog = false
+                followUpError = ""
                 followUpSuccess = false
             },
             onSchedule = { date, time, reason ->
+                if (isSchedulingFollowUp) return@ScheduleFollowUpDialog
+                isSchedulingFollowUp = true
+                followUpError = ""
                 scope.launch {
-                    isSchedulingFollowUp = true
                     try {
                         val ownerId = pet?.owner_id
                         val success = !ownerId.isNullOrBlank() &&
@@ -92,13 +108,11 @@ fun PetDetailsScreen(
                         if (success) {
                             followUpSuccess = true
                         } else {
-                            errorMessage = "Failed to schedule follow-up. Please try again."
-                            showFollowUpDialog = false
+                            followUpError = "Unable to confirm the follow-up. Check appointments before retrying."
                         }
                     } catch (e: Exception) {
                         e.printStackTrace()
-                        errorMessage = "Failed to schedule follow-up. Please try again."
-                        showFollowUpDialog = false
+                        followUpError = "Unable to confirm the follow-up. Check appointments before retrying."
                     } finally {
                         isSchedulingFollowUp = false
                     }
@@ -110,19 +124,24 @@ fun PetDetailsScreen(
     if (showEditDialog && pet != null) {
         EditPetDialog(
             pet = pet!!,
-            onDismiss = { showEditDialog = false },
+            onDismiss = { if (!isSaving) { showEditDialog = false; editWriteError = "" } },
+            writeError = editWriteError,
             onSave = { updatedPet ->
+                if (isSaving) return@EditPetDialog
+                isSaving = true
+                editWriteError = ""
                 scope.launch {
-                    isSaving = true
-                    val result = GetPetData.updatePet(updatedPet)
-                    if (result.isSuccess) {
-                        pet = updatedPet
-                        showEditDialog = false
-                    } else {
-                        val error = result.exceptionOrNull()
-                        errorMessage = "Update failed: ${error?.message ?: "Unknown error"}"
+                    try {
+                        val result = GetPetData.updatePet(updatedPet)
+                        if (result.isSuccess) {
+                            pet = updatedPet
+                            showEditDialog = false
+                        } else {
+                            editWriteError = "Unable to confirm the changes. Check the pet profile before retrying."
+                        }
+                    } finally {
+                        isSaving = false
                     }
-                    isSaving = false
                 }
             },
             isSaving = isSaving
@@ -138,6 +157,7 @@ fun PetDetailsScreen(
         onBackClick = { navController.popBackStack() },
         onCaseClick = { it.id?.let { id -> navController.navigate(CaseRoutes.caseDetails(id)) } },
         onEditClick = { showEditDialog = true },
+        onCreateMedicalCase = if (Roles.isStaff(clinicalRole)) { { navController.navigate(CaseRoutes.selectCaseType(petId)) } } else null,
         onFollowUpClick = {
             followUpSuccess = false
             showFollowUpDialog = true
@@ -156,7 +176,8 @@ fun PetDetailsContent(
     onBackClick: () -> Unit,
     onCaseClick: (Case) -> Unit,
     onEditClick: () -> Unit,
-    onFollowUpClick: () -> Unit
+    onFollowUpClick: () -> Unit,
+    onCreateMedicalCase: (() -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
@@ -212,7 +233,8 @@ fun PetDetailsContent(
                         pet = pet,
                         owner = owner,
                         cases = cases,
-                        onCaseClick = onCaseClick
+                        onCaseClick = onCaseClick,
+                        onCreateMedicalCase = onCreateMedicalCase
                     )
                 }
             }
@@ -225,8 +247,25 @@ private fun PetDetailsBody(
     pet: Pet,
     owner: Profile?,
     cases: List<Case>,
-    onCaseClick: (Case) -> Unit
+    onCaseClick: (Case) -> Unit,
+    onCreateMedicalCase: (() -> Unit)?
 ) {
+    var prescriptionCases by remember(pet.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var loadingPrescriptions by remember(pet.id) { mutableStateOf(true) }
+    var prescriptionError by remember(pet.id) { mutableStateOf("") }
+    LaunchedEffect(cases) {
+        loadingPrescriptions = true
+        prescriptionError = ""
+        try {
+            prescriptionCases = GetMedicationData.activePrescriptionCaseIds(cases.mapNotNull { it.id }, clinicDate())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            prescriptionError = "Unable to check ongoing prescriptions."
+        } finally {
+            loadingPrescriptions = false
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -254,6 +293,53 @@ private fun PetDetailsBody(
                 )
             }
         }
+
+        HorizontalDivider()
+        DetailSection(title = "Medical Records") {
+            onCreateMedicalCase?.let { action ->
+                Button(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("Create Medical Case") }
+            }
+
+            Text("Current Treatment", style = MaterialTheme.typography.titleMedium)
+            val currentCases = cases.filter { record ->
+                record.id != null && record.current_status != "CANCELLED" &&
+                    (record.id in prescriptionCases ||
+                        record.current_status !in setOf("COMPLETED", "DISCHARGED") ||
+                        record.current_status == "DISCHARGED" && record.actual_discharge_date.isNullOrBlank())
+            }
+            if (currentCases.isEmpty()) {
+                ListStatus(loadingPrescriptions, prescriptionError, true, "No current treatment recorded.")
+            } else {
+                var shortcutCount by remember { mutableIntStateOf(3) }
+                currentCases.take(shortcutCount).forEach { record ->
+                    CaseHistoryItem(record, record.id in prescriptionCases) { onCaseClick(record) }
+                }
+                if (shortcutCount < currentCases.size) {
+                    TextButton(onClick = { shortcutCount += 3 }) { Text("More current cases") }
+                }
+                if (prescriptionError.isNotEmpty()) ListStatus(false, prescriptionError, false, "")
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("Record History", style = MaterialTheme.typography.titleMedium)
+            var query by rememberSaveable { mutableStateOf("") }
+            var type by rememberSaveable { mutableStateOf("All types") }
+            ListSearch(query, { query = it }, "Search medical records")
+            ListFilters(listOf("All types") + cases.map { it.case_type }.distinct(), type) { type = it }
+            val records = cases.filter {
+                it.id != null && (type == "All types" || it.case_type == type) &&
+                    matchesSearch(query, it.case_type, it.current_status, it.diagnosis, it.discharge_summary,
+                        it.admission_date, it.created_at)
+            }
+            var visible by remember(query, type) { mutableIntStateOf(10) }
+            ListStatus(false, "", records.isEmpty(),
+                if (cases.isEmpty()) "No medical records yet." else "No medical records match these filters.")
+            records.take(visible).forEach { record ->
+                CaseHistoryItem(record, record.id in prescriptionCases) { onCaseClick(record) }
+            }
+            if (visible < records.size) TextButton(onClick = { visible += 10 }) { Text("Load more") }
+        }
+        pet.id?.let { PatientModelPreview(it) }
 
         HorizontalDivider()
 
@@ -294,65 +380,23 @@ private fun PetDetailsBody(
 
         HorizontalDivider()
 
-        // Case history
-        DetailSection(title = "Case History") {
-            if (cases.isEmpty()) {
-                Text(
-                    text = "No cases on record.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                cases.forEach { case ->
-                    CaseHistoryItem(case = case, onClick = { onCaseClick(case) })
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun CaseHistoryItem(case: Case, onClick: () -> Unit) {
-    val isCompleted = case.current_status in listOf("COMPLETED", "DISCHARGED")
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = case.case_type.lowercase().replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                text = CaseStages.displayName(case.current_status),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Surface(
-            shape = MaterialTheme.shapes.small,
-            color = if (isCompleted)
-                MaterialTheme.colorScheme.tertiaryContainer
-            else
-                MaterialTheme.colorScheme.primaryContainer
-        ) {
-            Text(
-                text = if (isCompleted) "Completed" else "Active",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                color = if (isCompleted)
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                else
-                    MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
+private fun CaseHistoryItem(case: Case, activePrescription: Boolean, onClick: () -> Unit) {
+    val status = when (case.current_status) {
+        "DISCHARGED" -> if (case.actual_discharge_date.isNullOrBlank()) "Ready for pickup" else "Discharged"
+        else -> CaseStages.displayName(case.current_status)
     }
+    RecordLinkCard(
+        title = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() },
+        subtitle = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded",
+        status = if (activePrescription) "$status | Ongoing prescription" else status,
+        summary = listOf(case.diagnosis, case.discharge_summary, case.notes).firstOrNull { !it.isNullOrBlank() },
+        onClick = onClick
+    )
 }
 
 @Composable
@@ -361,11 +405,7 @@ private fun DetailSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
+        SectionHeading(title)
         content()
     }
 }
@@ -398,6 +438,7 @@ fun EditPetDialog(
     pet: Pet,
     onDismiss: () -> Unit,
     onSave: (Pet) -> Unit,
+    writeError: String = "",
     isSaving: Boolean
 ) {
     var name by remember { mutableStateOf(pet.name) }
@@ -415,14 +456,15 @@ fun EditPetDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = submissionDialogProperties(isSaving),
         title = { Text("Edit Patient Information") },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (validationError.isNotBlank()) {
-                    Text(validationError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (validationError.isNotBlank() || writeError.isNotBlank()) {
+                    Text(validationError.ifBlank { writeError }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
 
                 // Pet Name
@@ -480,23 +522,11 @@ fun EditPetDialog(
                 }
 
                 // Breed
-                OutlinedTextField(
-                    value = breed,
-                    onValueChange = { breed = it },
-                    label = { Text("Breed") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                BreedField(species, breed, { breed = it }, enabled = !isSaving)
 
                 // Birth Date
-                OutlinedTextField(
-                    value = birthDate,
-                    onValueChange = { birthDate = it },
-                    label = { Text("Birth Date (YYYY-MM-DD)") },
-                    placeholder = { Text("YYYY-MM-DD") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                DatePickerField(birthDate, "Birthdate", onValueChange = { birthDate = it },
+                    allowPastDates = true, allowFutureDates = false, enabled = !isSaving)
 
                 // Weight
                 OutlinedTextField(
@@ -559,6 +589,11 @@ fun EditPetDialog(
                         validationError = "Pet name cannot be empty."
                         return@Button
                     }
+                    if (!validOptionalWeight(weightText) || !validOptionalBirthDate(birthDate)) {
+                        validationError = "Enter a valid birthdate and a weight greater than zero."
+                        return@Button
+                    }
+                    validationError = ""
                     val parsedWeight = weightText.toDoubleOrNull()
                     val updatedPet = pet.copy(
                         name = name.trim(),
@@ -598,6 +633,7 @@ fun EditPetDialog(
 fun ScheduleFollowUpDialog(
     petName: String,
     isScheduling: Boolean,
+    writeError: String = "",
     onDismiss: () -> Unit,
     onSchedule: (date: String, time: String, reason: String) -> Unit
 ) {
@@ -608,6 +644,7 @@ fun ScheduleFollowUpDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isScheduling) onDismiss() },
+        properties = submissionDialogProperties(isScheduling),
         title = { Text("Schedule Follow-Up") },
         text = {
             Column(
@@ -621,8 +658,8 @@ fun ScheduleFollowUpDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (validationError.isNotBlank()) {
-                    Text(validationError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (validationError.isNotBlank() || writeError.isNotBlank()) {
+                    Text(validationError.ifBlank { writeError }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
 
                 DatePickerField(

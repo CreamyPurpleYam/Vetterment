@@ -2,6 +2,8 @@ package com.jcm.vetterment.features.pet_owner
 
 
 
+import com.jcm.vetterment.features.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.layout.*
@@ -72,7 +74,7 @@ fun PetOwnerAppointmentsScreen(navController: NavController) {
 
             }
 
-            appointments = GetAppointmentData.getAppointmentsForOwner(profile.id)
+            appointments = GetAppointmentData.getAppointmentsForOwner(profile.id, reportFailure = true)
 
         } catch (e: Exception) {
 
@@ -138,9 +140,19 @@ fun PetOwnerAppointmentsContent(
 
 ) {
 
+    var query by rememberSaveable { mutableStateOf("") }
+    var type by rememberSaveable { mutableStateOf("All types") }
+    var status by rememberSaveable { mutableStateOf("All statuses") }
+    val filtered = appointments.filter {
+        (type == "All types" || it.appointment_type == type) &&
+            (status == "All statuses" || it.status == status) &&
+            matchesSearch(query, it.appointment_type, it.status, it.appointment_date, it.reason)
+    }
+    var visible by remember(query, type, status) { mutableIntStateOf(25) }
+    val page = filtered.sortedBy { it.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW") }.take(visible)
     // Section ordering: action-needed first, historical last
 
-    val upcoming = appointments.filter {
+    val upcoming = page.filter {
 
         it.status in listOf("PENDING", "CONFIRMED", "RESCHEDULED", "CHECKED_IN")
 
@@ -148,7 +160,7 @@ fun PetOwnerAppointmentsContent(
 
 
 
-    val past = appointments.filter {
+    val past = page.filter {
 
         it.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW")
 
@@ -187,31 +199,21 @@ fun PetOwnerAppointmentsContent(
         ) {
 
             Text("Appointments", style = MaterialTheme.typography.headlineMedium)
+            ListSearch(query, { query = it }, "Search appointment details")
+            ListFilters(listOf("All types") + appointments.map { it.appointment_type }.distinct(), type) { type = it }
+            ListFilters(listOf("All statuses") + appointments.map { it.status }.distinct(), status) { status = it }
+            if (appointments.isNotEmpty() && filtered.isEmpty() && !isLoading && errorMessage.isBlank()) {
+                ListStatus(false, "", true, "No appointments match these filters.")
+                return@PetOwnerScaffold
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
 
 
-            if (errorMessage.isNotBlank()) {
-
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-            }
-
-
-
-            if (isLoading) {
-
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-
-                    CircularProgressIndicator()
-
-                }
-
+            if (isLoading || errorMessage.isNotBlank()) {
+                ListStatus(isLoading, errorMessage, false, "")
                 return@PetOwnerScaffold
-
             }
 
 
@@ -297,6 +299,7 @@ fun PetOwnerAppointmentsContent(
                     }
 
                 }
+                loadMoreItems(visible, filtered.size) { visible += 25 }
 
             }
 

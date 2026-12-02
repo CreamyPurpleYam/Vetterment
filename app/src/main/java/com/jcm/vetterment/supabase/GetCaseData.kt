@@ -13,7 +13,8 @@ object GetCaseData {
     suspend fun createCase(
         petId: String,
         caseType: String,
-        appointmentId: String? = null
+        appointmentId: String? = null,
+        requestId: String? = null
     ): Case? {
         if (petId.isBlank()) return null
 
@@ -26,6 +27,7 @@ object GetCaseData {
         val initialStatus = CaseStages.stagesFor(normalizedType).first()
 
         val newCase = Case(
+            id = requestId,
             pet_id = petId,
             case_type = normalizedType,
             current_status = initialStatus,
@@ -57,8 +59,11 @@ object GetCaseData {
             created
 
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             e.printStackTrace()
-            null
+            requestId?.let { getCaseById(it) }?.takeIf {
+                it.pet_id == petId && it.case_type == normalizedType && it.appointment_id == appointmentId
+            }
         }
     }
 
@@ -103,7 +108,8 @@ object GetCaseData {
     }
 
     suspend fun getCasesForPet(
-        petId: String
+        petId: String,
+        reportFailure: Boolean = false
     ): List<Case> {
         if (petId.isBlank()) return emptyList()
 
@@ -116,6 +122,7 @@ object GetCaseData {
                 }
                 .decodeList<Case>()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyList()
         }
@@ -156,10 +163,12 @@ object GetCaseData {
 
     // ─── Update ──────────────────────────────────────────────────────────────
 
+    data class CaseAdvanceResult(val case: Case, val warning: String?)
+
     suspend fun advanceCaseStatus(
         caseId: String,
         notes: String = ""
-    ): Case? {
+    ): CaseAdvanceResult? {
         val currentCase = getCaseById(caseId) ?: return null
         val stages = CaseStages.stagesFor(currentCase.case_type, currentCase.current_status)
         val currentIndex = stages.indexOf(currentCase.current_status)
@@ -182,7 +191,8 @@ object GetCaseData {
                     select()
                 }
                 .decodeList<Case>()
-            if (updatedRows.isEmpty()) return null
+            val updated = updatedRows.firstOrNull() ?: return null
+            val warnings = mutableListOf<String>()
 
             if (!insertProgressWithRetry(
                     caseId = caseId,
@@ -191,7 +201,7 @@ object GetCaseData {
                     recordedBy = currentUser.id
                 )
             ) {
-                System.err.println("Case $caseId advanced to $nextStatus but the progress entry could not be saved")
+                warnings += "Status updated, but the progress note could not be confirmed."
             }
 
             // Discharge completes the linked appointment (treatment finished)
@@ -201,16 +211,16 @@ object GetCaseData {
                         if (!GetAppointmentData.completeAppointment(appointmentId)) {
                             // One retry before giving up and logging the gap
                             if (!GetAppointmentData.completeAppointment(appointmentId)) {
-                                System.err.println("Case $caseId discharged but appointment $appointmentId could not be completed")
+                                warnings += "Status updated, but the linked appointment could not be completed."
                             }
                         }
                     } catch (e: Exception) {
-                        e.printStackTrace()
+                        warnings += "Status updated, but the linked appointment could not be completed."
                     }
                 }
             }
 
-            getCaseById(caseId)
+            CaseAdvanceResult(updated, warnings.joinToString(" ").takeIf { it.isNotBlank() })
 
         } catch (e: Exception) {
             e.printStackTrace()

@@ -6,9 +6,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -18,23 +18,10 @@ fun DatePickerField(
     errorMessage: String = "",
     onValueChange: (String) -> Unit,
     allowPastDates: Boolean = false,
-    allowFutureDates: Boolean = true
+    allowFutureDates: Boolean = true,
+    enabled: Boolean = true
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
-
-    val datePickerState = rememberDatePickerState(
-        selectableDates = object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                if (allowPastDates) {
-                    // Birth dates: past and today only (no future dates)
-                    if (!allowFutureDates) return utcTimeMillis <= System.currentTimeMillis()
-                    return true
-                }
-                // Booking dates: today and future only
-                return utcTimeMillis >= System.currentTimeMillis() - 24 * 60 * 60 * 1000
-            }
-        }
-    )
 
     Box(
         modifier = Modifier.fillMaxWidth()
@@ -43,6 +30,7 @@ fun DatePickerField(
             value = value,
             onValueChange = {},
             readOnly = true,
+            enabled = enabled,
             label = { Text(label) },
             isError = errorMessage.isNotBlank(),
             supportingText =
@@ -55,13 +43,27 @@ fun DatePickerField(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable {
+                .clickable(enabled = enabled) {
                     showDatePicker = true
                 }
         )
     }
 
-    if (showDatePicker) {
+    if (showDatePicker && enabled) {
+        val today = LocalDate.now()
+        val initialDate = runCatching { LocalDate.parse(value) }.getOrNull()
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
+            initialDisplayedMonthMillis = (initialDate ?: today).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = remember(today, allowPastDates, allowFutureDates) {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                        val date = Instant.ofEpochMilli(utcTimeMillis).atOffset(ZoneOffset.UTC).toLocalDate()
+                        return (allowPastDates || date >= today) && (allowFutureDates || date <= today)
+                    }
+                }
+            }
+        )
         DatePickerDialog(
             onDismissRequest = {
                 showDatePicker = false
@@ -69,17 +71,11 @@ fun DatePickerField(
 
             confirmButton = {
                 TextButton(
+                    enabled = datePickerState.selectedDateMillis != null,
                     onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
 
-                            val formatter = SimpleDateFormat(
-                                "yyyy-MM-dd",
-                                Locale.getDefault()
-                            )
-
-                            onValueChange(
-                                formatter.format(Date(millis))
-                            )
+                            onValueChange(Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC).toLocalDate().toString())
                         }
 
                         showDatePicker = false

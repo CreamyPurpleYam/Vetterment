@@ -16,132 +16,63 @@ import com.jcm.vetterment.features.data_models.PatientListItem
 import com.jcm.vetterment.features.staff.StaffScaffold
 import com.jcm.vetterment.navigation.StaffRoutes
 import com.jcm.vetterment.supabase.GetPetData
-import kotlinx.coroutines.delay
-
-// ─── Logic layer ──────────────────────────────────────────────────────────────
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jcm.vetterment.features.components.*
+import com.jcm.vetterment.supabase.*
 
 @Composable
-fun PatientsScreen(navController: NavController) {
-    var searchText by remember { mutableStateOf("") }
+fun PatientsScreen(navController: NavController, initialStatus: String? = null) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var section by rememberSaveable { mutableStateOf(if (initialStatus == "All Patients") "All Patients" else "Active Patients") }
+    var status by rememberSaveable(initialStatus) { mutableStateOf(initialStatus?.takeUnless { it == "All Patients" } ?: "All statuses") }
     var patients by remember { mutableStateOf<List<PatientListItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
 
-    LaunchedEffect(searchText) {
-        val normalizedSearch = searchText.trim()
-        isLoading = true
-        if (normalizedSearch.isNotBlank()) delay(300)
-        errorMessage = ""
+    LaunchedEffect(Unit) {
         try {
-            val raw = GetPetData.getPatientList(normalizedSearch)
-            patients = sortPatients(raw)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            errorMessage = "Unable to load patients."
-            patients = emptyList()
+            patients = loadClinicalOverview().patients
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = "Unable to load patients."
         } finally {
-            isLoading = false
+            loading = false
         }
     }
 
-    PatientsContent(
-        navController = navController,
-        searchText = searchText,
-        patients = patients,
-        isLoading = isLoading,
-        errorMessage = errorMessage,
-        onSearchChange = { searchText = it },
-        onPatientClick = { navController.navigate(StaffRoutes.petDetails(it.pet_id)) },
-        onRegisterPatientClick = { navController.navigate(StaffRoutes.SearchOwner) }
-    )
-}
-
-// ─── Sort helper ──────────────────────────────────────────────────────────────
-
-/**
- * Active cases first, then alphabetical by pet name within each group.
- */
-private fun sortPatients(patients: List<PatientListItem>): List<PatientListItem> {
-    return patients.sortedWith(
-        compareBy<PatientListItem> { it.active_status.lowercase() != "active" }
-            .thenBy { it.pet_name.lowercase() }
-    )
-}
-
-// ─── UI layer ─────────────────────────────────────────────────────────────────
-
-@Composable
-fun PatientsContent(
-    navController: NavController,
-    searchText: String,
-    patients: List<PatientListItem>,
-    isLoading: Boolean,
-    errorMessage: String,
-    onSearchChange: (String) -> Unit,
-    onPatientClick: (PatientListItem) -> Unit,
-    onRegisterPatientClick: () -> Unit
-) {
-    StaffScaffold(
-        navController = navController,
-        floatingActionButton = {
-            FloatingActionButton(onClick = onRegisterPatientClick) {
-                Icon(Icons.Default.Add, contentDescription = "Register patient")
-            }
+    val filtered = patients.filter {
+        (section == "All Patients" || it.active_status != NO_ONGOING_CARE) &&
+            (status == "All statuses" || it.active_status == status) &&
+            matchesSearch(query, it.pet_name, it.owner_name, it.breed, it.species)
+    }
+    var visible by remember(query, section, status) { mutableIntStateOf(25) }
+    StaffScaffold(navController, floatingActionButton = {
+        FloatingActionButton(onClick = { navController.navigate(StaffRoutes.SearchOwner) }) {
+            Icon(Icons.Default.Add, contentDescription = "Register patient")
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 16.dp)
-        ) {
-            Text("Patients", style = MaterialTheme.typography.headlineMedium)
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search patient or owner") },
-                singleLine = true
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-                Spacer(modifier = Modifier.height(8.dp))
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+            ListSearch(query, { query = it }, "Search pet or owner")
+            ListFilters(listOf("Active Patients", "All Patients"), section) {
+                section = it
+                status = "All statuses"
             }
-
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                return@StaffScaffold
+            if (status != "All statuses") {
+                ListFilters(listOf("All statuses", status), status) { status = it }
             }
-
-            if (patients.isEmpty()) {
-                Text("No patients found.")
-                return@StaffScaffold
-            }
-
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(patients) { patient ->
-                    PatientCard(
-                        patient = patient,
-                        onClick = { onPatientClick(patient) }
-                    )
+            ListStatus(loading, error, filtered.isEmpty(), "No patients match these filters.")
+            if (!loading && error.isEmpty()) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filtered.take(visible), key = { it.pet_id }) { patient ->
+                        PatientCard(patient) { navController.navigate(StaffRoutes.petDetails(patient.pet_id)) }
+                    }
+                    loadMoreItems(visible, filtered.size) { visible += 25 }
                 }
             }
         }
     }
 }
-
-// ─── Helper composables ───────────────────────────────────────────────────────
 
 @Composable
 fun PatientCard(patient: PatientListItem, onClick: () -> Unit) {

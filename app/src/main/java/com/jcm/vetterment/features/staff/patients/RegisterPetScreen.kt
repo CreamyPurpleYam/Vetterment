@@ -1,5 +1,10 @@
 package com.jcm.vetterment.features.staff.patients
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.activity.compose.BackHandler
+import com.jcm.vetterment.features.components.validOptionalBirthDate
+import com.jcm.vetterment.features.components.validOptionalWeight
+import com.jcm.vetterment.features.components.BreedField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +54,7 @@ fun RegisterPetScreen(
 
     // UI state
     var isSubmitting by remember { mutableStateOf(false) }
+    BackHandler(enabled = isSubmitting) {}
     var submitError by remember { mutableStateOf("") }
 
     // Field-level errors
@@ -100,9 +106,10 @@ fun RegisterPetScreen(
         onKnownAllergiesChange = { knownAllergies = it },
         onPreExistingConditionsChange = { preExistingConditions = it },
 
-        onBackClick = { navController.popBackStack() },
+        onBackClick = { if (!isSubmitting) navController.popBackStack() },
 
         onSaveClick = {
+            if (isSubmitting) return@RegisterPetContent
             // Validate
             var valid = true
 
@@ -119,13 +126,12 @@ fun RegisterPetScreen(
                 valid = false
             }
             if (weight.isNotBlank()) {
-                val parsed = weight.toDoubleOrNull()
-                if (parsed == null || parsed <= 0) {
+                if (!validOptionalWeight(weight)) {
                     weightError = "Enter a valid weight."
                     valid = false
                 }
             }
-            if (birthDate.isNotBlank()) {
+            if (!validOptionalBirthDate(birthDate)) {
                 if (!isValidDate(birthDate)) {
                     birthDateError = "Use YYYY-MM-DD format."
                     valid = false
@@ -241,7 +247,7 @@ fun RegisterPetContent(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back"
@@ -271,6 +277,7 @@ fun RegisterPetContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -333,13 +340,7 @@ fun RegisterPetContent(
             )
 
             // ── Breed ─────────────────────────────────────────────────────
-            OutlinedTextField(
-                value = breed,
-                onValueChange = onBreedChange,
-                label = { Text("Breed") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
+            BreedField(species, breed, onBreedChange, enabled = !isSubmitting)
 
             // ── Birth Date ────────────────────────────────────────────────
             DatePickerField(

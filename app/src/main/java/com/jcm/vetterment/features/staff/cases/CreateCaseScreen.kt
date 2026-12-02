@@ -1,5 +1,10 @@
 package com.jcm.vetterment.features.staff.cases
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jcm.vetterment.features.components.ListSearch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,13 +95,7 @@ fun SearchPetForCaseContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search patient or owner") },
-                singleLine = true
-            )
+            ListSearch(searchText, onSearchChange, "Search patient or owner")
             Spacer(modifier = Modifier.height(12.dp))
 
             if (errorMessage.isNotBlank()) {
@@ -182,18 +181,42 @@ fun SelectCaseTypeScreen(
     petId: String,
     navController: NavController
 ) {
-    var selectedType by remember { mutableStateOf("") }
+    var selectedType by rememberSaveable { mutableStateOf("") }
+    val requestId = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    var submittedType by rememberSaveable { mutableStateOf<String?>(null) }
+    var showConfirm by rememberSaveable { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
 
+    BackHandler(enabled = isSubmitting) {}
     SelectCaseTypeContent(
         selectedType = selectedType,
         isSubmitting = isSubmitting,
         errorMessage = errorMessage,
-        onTypeSelect = { selectedType = it },
-        onBackClick = { navController.popBackStack() },
-        onCreateClick = { isSubmitting = true }
+        onTypeSelect = { if (submittedType == null) selectedType = it },
+        typeLocked = submittedType != null,
+        onBackClick = { if (!isSubmitting) navController.popBackStack() },
+        onCreateClick = { if (!isSubmitting && selectedType.isNotBlank()) showConfirm = true }
     )
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text("Create medical case?") },
+            text = { Text("Start a " + selectedType.lowercase() + " record for this walk-in visit. Use the appointment screen for a booked visit.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!isSubmitting) {
+                        submittedType = selectedType
+                        showConfirm = false
+                        errorMessage = ""
+                        isSubmitting = true
+                    }
+                }) { Text("Create medical case") }
+            },
+            dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Cancel") } }
+        )
+    }
 
     LaunchedEffect(isSubmitting) {
         if (!isSubmitting) return@LaunchedEffect
@@ -207,18 +230,20 @@ fun SelectCaseTypeScreen(
         try {
             val created = GetCaseData.createCase(
                 petId = petId,
-                caseType = selectedType
+                caseType = submittedType ?: selectedType,
+                requestId = requestId
             )
             if (created?.id != null) {
                 navController.navigate(CaseRoutes.caseDetails(created.id)) {
-                    popUpTo(CaseRoutes.SearchPetForCase) { inclusive = true }
+                    val fromSearch = navController.previousBackStackEntry?.destination?.route == CaseRoutes.SearchPetForCase
+                    popUpTo(if (fromSearch) CaseRoutes.SearchPetForCase else CaseRoutes.SelectCaseType) { inclusive = true }
                 }
             } else {
-                errorMessage = "Failed to create case. Please try again."
+                errorMessage = "Could not confirm creation. Retry here to check the same case."
             }
         } catch (e: Exception) {
-            e.printStackTrace()
-            errorMessage = e.message ?: "An unexpected error occurred."
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            errorMessage = "Could not confirm creation. Retry here to check the same case."
         } finally {
             isSubmitting = false
         }
@@ -232,20 +257,18 @@ fun SelectCaseTypeContent(
     isSubmitting: Boolean,
     errorMessage: String,
     onTypeSelect: (String) -> Unit,
+    typeLocked: Boolean = false,
     onBackClick: () -> Unit,
     onCreateClick: () -> Unit
 ) {
-    val caseTypes = listOf(
-        "CONSULTATION", "VACCINATION", "SURGERY",
-        "CONFINEMENT", "TREATMENT", "GROOMING", "EMERGENCY"
-    )
+    val caseTypes = CaseStages.CREATABLE_CASE_TYPES
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Select Case Type") },
+                title = { Text("Create Medical Case") },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 }
@@ -256,11 +279,12 @@ fun SelectCaseTypeContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "What type of case is this?",
+                text = "Select the walk-in visit type",
                 style = MaterialTheme.typography.titleMedium
             )
 
@@ -273,9 +297,9 @@ fun SelectCaseTypeContent(
             caseTypes.forEach { type ->
                 val isSelected = selectedType == type
                 OutlinedCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onTypeSelect(type) },
+                    onClick = { onTypeSelect(type) },
+                    enabled = !isSubmitting && !typeLocked,
+                    modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.outlinedCardColors(
                         containerColor = if (isSelected)
                             MaterialTheme.colorScheme.primaryContainer
@@ -326,7 +350,7 @@ fun SelectCaseTypeContent(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Button(
                 onClick = onCreateClick,
@@ -342,7 +366,7 @@ fun SelectCaseTypeContent(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Creating…")
                 } else {
-                    Text("Create Case")
+                    Text(if (typeLocked) "Retry case creation" else "Review and create")
                 }
             }
 

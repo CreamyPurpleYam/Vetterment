@@ -1,5 +1,12 @@
 package com.jcm.vetterment.features.branchmanager
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.imePadding
+import androidx.activity.compose.BackHandler
+import com.jcm.vetterment.features.components.SubmissionProgress
+import com.jcm.vetterment.features.components.validEmail
+import com.jcm.vetterment.features.components.VettermentOutlinedTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,7 +16,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.jcm.vetterment.features.auth.formatName
@@ -34,6 +40,7 @@ fun CreateStaffScreen(navController: NavController) {
     var submitError by remember { mutableStateOf("") }
 
     var isSubmitting by remember { mutableStateOf(false) }
+    BackHandler(enabled = isSubmitting) {}
     var showSuccessDialog by remember { mutableStateOf(false) }
     var createdName by remember { mutableStateOf("") }
 
@@ -55,8 +62,9 @@ fun CreateStaffScreen(navController: NavController) {
         onPasswordChange = { password = it; passwordError = "" },
         onConfirmPasswordChange = { confirmPassword = it; confirmPasswordError = "" },
         onRoleChange = { selectedRole = it; roleError = "" },
-        onBackClick = { navController.popBackStack() },
+        onBackClick = { if (!isSubmitting) navController.popBackStack() },
         onCreateClick = {
+            if (isSubmitting) return@CreateStaffContent
             // Validate
             var valid = true
             val formattedName = formatName(fullName)
@@ -65,8 +73,8 @@ fun CreateStaffScreen(navController: NavController) {
                 fullNameError = "Full name is required."
                 valid = false
             }
-            if (email.isBlank()) {
-                emailError = "Email is required."
+            if (!validEmail(email)) {
+                emailError = "Enter a valid email address."
                 valid = false
             }
             if (password.length < 8) {
@@ -90,24 +98,20 @@ fun CreateStaffScreen(navController: NavController) {
         if (!isSubmitting) return@LaunchedEffect
         submitError = ""
         try {
-            val result = GetProfileData.createStaffAccount(
+            GetProfileData.createStaffAccount(
                 fullName = formatName(fullName),
                 email = email.trim().lowercase(),
                 password = password,
                 role = selectedRole
             )
-            if (result != null) {
-                createdName = formatName(fullName)
-                showSuccessDialog = true
-            } else {
-                submitError = "Failed to create account. The email may already be registered."
-            }
+            createdName = formatName(fullName)
+            showSuccessDialog = true
         } catch (e: Exception) {
-            e.printStackTrace()
             submitError = e.message?.let {
                 when {
                     it.contains("already registered") -> "This email is already registered."
                     it.contains("Invalid role") -> "Invalid role selected."
+                    it.contains("Admin access required") -> "Only Admin can create employee accounts."
                     else -> "Something went wrong. Please try again."
                 }
             } ?: "Something went wrong. Please try again."
@@ -129,6 +133,7 @@ fun CreateStaffScreen(navController: NavController) {
             confirmButton = {
                 TextButton(onClick = {
                     showSuccessDialog = false
+                    navController.previousBackStackEntry?.savedStateHandle?.set("staffCreated", true)
                     navController.popBackStack()
                 }) { Text("Done") }
             }
@@ -168,7 +173,7 @@ fun CreateStaffContent(
             TopAppBar(
                 title = { Text("Create Staff Account") },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 }
@@ -179,6 +184,7 @@ fun CreateStaffContent(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -202,12 +208,11 @@ fun CreateStaffContent(
                 value = fullName,
                 onValueChange = onFullNameChange,
                 label = { Text("Full Name *") },
+                enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 isError = fullNameError.isNotBlank(),
-                supportingText = if (fullNameError.isNotBlank()) {
-                    { Text(fullNameError) }
-                } else null
+                supportingText = { Text(fullNameError.ifBlank { " " }) }
             )
 
             // ── Email ─────────────────────────────────────────────────────
@@ -215,12 +220,12 @@ fun CreateStaffContent(
                 value = email,
                 onValueChange = onEmailChange,
                 label = { Text("Email *") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 isError = emailError.isNotBlank(),
-                supportingText = if (emailError.isNotBlank()) {
-                    { Text(emailError) }
-                } else null
+                supportingText = { Text(emailError.ifBlank { " " }) }
             )
 
             // ── Role dropdown ─────────────────────────────────────────────
@@ -241,31 +246,29 @@ fun CreateStaffContent(
             )
 
             // ── Password ──────────────────────────────────────────────────
-            OutlinedTextField(
+            VettermentOutlinedTextField(
                 value = password,
                 onValueChange = onPasswordChange,
-                label = { Text("Password *") },
+                label = "Password *",
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                isPassword = true,
+                enabled = !isSubmitting,
                 isError = passwordError.isNotBlank(),
-                supportingText = if (passwordError.isNotBlank()) {
-                    { Text(passwordError) }
-                } else null
+                supportingText = { Text(passwordError.ifBlank { " " }) }
             )
 
             // ── Confirm password ──────────────────────────────────────────
-            OutlinedTextField(
+            VettermentOutlinedTextField(
                 value = confirmPassword,
                 onValueChange = onConfirmPasswordChange,
-                label = { Text("Confirm Password *") },
+                label = "Confirm Password *",
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                isPassword = true,
+                enabled = !isSubmitting,
                 isError = confirmPasswordError.isNotBlank(),
-                supportingText = if (confirmPasswordError.isNotBlank()) {
-                    { Text(confirmPasswordError) }
-                } else null
+                supportingText = { Text(confirmPasswordError.ifBlank { " " }) }
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -277,13 +280,7 @@ fun CreateStaffContent(
                 enabled = !isSubmitting
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Creating…")
+                    SubmissionProgress("Creating account...")
                 } else {
                     Text("Create Account")
                 }

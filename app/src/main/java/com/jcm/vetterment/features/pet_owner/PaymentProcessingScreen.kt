@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -21,7 +22,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Screen shown when returning from PayPal approval/cancel.
- * Handles capture of the PayPal order and appointment creation on success.
+ * Displays the outcome of a PayPal capture.
  */
 @Composable
 fun PaymentProcessingScreen(
@@ -30,29 +31,24 @@ fun PaymentProcessingScreen(
     navController: NavController
 ) {
     var isProcessing by remember { mutableStateOf(!isCancel) }
+    BackHandler(enabled = isProcessing) {}
     var message by remember { mutableStateOf("") }
-    var navigateBack by remember { mutableStateOf(false) }
+    var paymentCaptured by remember { mutableStateOf(false) }
     val paymentRepo = remember { PaymentRepository.getInstance() }
     val coroutineScope = rememberCoroutineScope()
 
-    // Capture the order and create appointment after payment verification
-    fun captureAndCreateAppointment() {
+    // Verify the payment capture with the server.
+    fun capturePayment() {
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 val captureResult = paymentRepo.captureOrder(orderId)
                 if (captureResult.isSuccess) {
                     val capture = captureResult.getOrNull()
                     if (capture?.captured == true) {
-                        // Create the appointment now that payment is verified
-                        // We need to get the pending appointment data somehow
-                        // For now, show success and navigate to appointments
-                        message = "Payment successful! ₱${capture.amount} ${capture.currency} captured."
-                        // The appointment creation would need the booking details
-                        // This is a simplified version - in production, you'd pass booking details
-                        // through the payment flow or store them temporarily
-                        navigateBack = true
+                        message = "Payment captured. An appointment was not created by this flow."
+                        paymentCaptured = true
                     } else {
-                        message = "Payment capture failed. Please try again."
+                        message = "Unable to confirm capture. Check your PayPal activity before retrying."
                     }
                 } else {
                     val error = captureResult.exceptionOrNull()?.message ?: "Unknown error"
@@ -70,9 +66,9 @@ fun PaymentProcessingScreen(
     LaunchedEffect(Unit) {
         if (isCancel) {
             isProcessing = false
-            message = "Payment was cancelled. No charges were made."
+            message = "Checkout was cancelled."
         } else if (orderId.isNotBlank()) {
-            captureAndCreateAppointment()
+            capturePayment()
         } else {
             isProcessing = false
             message = "Invalid payment return. No order ID provided."
@@ -91,7 +87,7 @@ fun PaymentProcessingScreen(
             Text("Processing payment...", style = MaterialTheme.typography.bodyLarge)
             Text("Please wait while we verify your payment.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            if (message.contains("successful", ignoreCase = true)) {
+            if (paymentCaptured) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
                     contentDescription = "Success",
@@ -125,7 +121,7 @@ fun PaymentProcessingScreen(
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(64.dp)
                 )
-                Text("Payment Failed", style = MaterialTheme.typography.headlineSmall)
+                Text("Payment not confirmed", style = MaterialTheme.typography.headlineSmall)
                 Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
                 Button(onClick = { navController.popBackStack(PetOwnerRoutes.BookAppointment, inclusive = false) }) {
                     Text("Try Again")

@@ -11,143 +11,37 @@ import androidx.navigation.NavController
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.supabase.GetProfileData
-import com.jcm.vetterment.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
-import kotlinx.coroutines.launch
-
-// ─── Logic layer ──────────────────────────────────────────────────────────────
+import com.jcm.vetterment.features.components.ListStatus
 
 @Composable
-fun StaffProfileScreen(
-    navController: NavController,       // staff nav — for bottom bar
-    rootNavController: NavController    // root nav — for logout → login
-) {
+fun StaffProfileScreen(navController: NavController) {
     var profile by remember { mutableStateOf<Profile?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isSigningOut by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf("") }
-    var showSignOutDialog by remember { mutableStateOf(false) }
-
-    val scope = rememberCoroutineScope()
-
+    var loading by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        isLoading = true
-        errorMessage = ""
-        try {
-            profile = GetProfileData.getCurrentProfile()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            errorMessage = "Unable to load profile."
-        } finally {
-            isLoading = false
-        }
+        profile = GetProfileData.getCurrentProfile()
+        loading = false
     }
 
-    StaffProfileContent(
-        navController = navController,
-        profile = profile,
-        isLoading = isLoading,
-        isSigningOut = isSigningOut,
-        errorMessage = errorMessage,
-        onSignOutClick = { showSignOutDialog = true }
-    )
-
-    if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Sign Out") },
-            text = { Text("Are you sure you want to sign out?") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSignOutDialog = false
-                        isSigningOut = true
-                        scope.launch {
-                            try {
-                                SupabaseClient.client.auth.signOut()
-                                rootNavController.navigate("login") {
-                                    popUpTo(0) { inclusive = true }
-                                }
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                                errorMessage = "Sign out failed. Please try again."
-                                isSigningOut = false
-                            }
-                        }
-                    }
-                ) { Text("Sign Out") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-// ─── UI layer ─────────────────────────────────────────────────────────────────
-
-@Composable
-fun StaffProfileContent(
-    navController: NavController,
-    profile: Profile?,
-    isLoading: Boolean,
-    isSigningOut: Boolean,
-    errorMessage: String,
-    onSignOutClick: () -> Unit
-) {
-    StaffScaffold(navController = navController) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            when {
-                isLoading -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                }
-
-                errorMessage.isNotBlank() && profile == null -> {
-                    Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp)
-                    )
-                }
-
-                profile != null -> {
-                    ProfileBody(
-                        profile = profile,
-                        isSigningOut = isSigningOut,
-                        errorMessage = errorMessage,
-                        onSignOutClick = onSignOutClick
-                    )
-                }
+    StaffScaffold(navController) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            val account = profile
+            if (account == null) {
+                ListStatus(loading, if (loading) "" else "Unable to load profile.", false, "")
+            } else {
+                ProfileBody(account)
             }
         }
     }
 }
 
 @Composable
-private fun ProfileBody(
-    profile: Profile,
-    isSigningOut: Boolean,
-    errorMessage: String,
-    onSignOutClick: () -> Unit
-) {
+private fun ProfileBody(profile: Profile) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Profile", style = MaterialTheme.typography.headlineMedium)
-
-        Spacer(modifier = Modifier.height(8.dp))
-
         // ── Avatar placeholder ────────────────────────────────────────────
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -163,6 +57,7 @@ private fun ProfileBody(
                         text = profile.full_name
                             .trim()
                             .split(" ")
+                            .filter { it.isNotBlank() }
                             .take(2)
                             .joinToString("") { it.first().uppercase() },
                         style = MaterialTheme.typography.headlineMedium,
@@ -185,76 +80,21 @@ private fun ProfileBody(
             )
         }
 
-        HorizontalDivider()
-
-        // ── Error message (e.g. sign out failed) ──────────────────────────
-        if (errorMessage.isNotBlank()) {
-            Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        // ── Sign out ──────────────────────────────────────────────────────
-        OutlinedButton(
-            onClick = onSignOutClick,
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !isSigningOut,
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = MaterialTheme.colorScheme.error
-            )
-        ) {
-            if (isSigningOut) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Signing out…")
-            } else {
-                Text("Sign Out")
-            }
-        }
     }
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
 @Composable
-private fun ProfileSection(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit
-) {
+private fun ProfileSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
         content()
     }
 }
 
 @Composable
 private fun ProfileRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.4f)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(0.6f)
-        )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, Modifier.weight(0.4f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, Modifier.weight(0.6f))
     }
 }

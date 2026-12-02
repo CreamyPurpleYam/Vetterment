@@ -27,16 +27,16 @@ object Roles {
     /** All roles that use the staff app (dashboards, cases, appointments). */
     val STAFF_ROLES = listOf(HEAD_VET, VET, CLINICAL_STAFF)
 
-    /** Roles allowed to create and manage staff accounts (head veterinarian only). */
-    val STAFF_MANAGER_ROLES = listOf(HEAD_VET, ADMIN)
+    /** Roles allowed to create and manage staff accounts (Admin only). */
+    val STAFF_MANAGER_ROLES = listOf(ADMIN)
 
     /** Roles allowed to claim a treatment case and advance/diagnose (veterinarian level). */
     val VET_LEVEL_ROLES = listOf(VET, HEAD_VET)
 
-    /** Roles the head veterinarian may create via Create Staff Account. */
+    /** Roles Admin may create via Create Staff Account. */
     val CREATABLE_STAFF_ROLES = listOf(HEAD_VET, VET, CLINICAL_STAFF)
 
-    /** Roles the head veterinarian may edit an existing staff account into. */
+    /** Roles Admin may edit an existing staff account into. */
     val EDITABLE_STAFF_ROLES = listOf(HEAD_VET, VET, CLINICAL_STAFF)
 
     /** Display names for UI. */
@@ -55,7 +55,7 @@ object Roles {
 
     /** True if the role uses the staff side of the app. */
     fun isStaff(role: String?): Boolean =
-        role in STAFF_ROLES || role in LEGACY_STAFF_ROLES || role == ADMIN
+        role in STAFF_ROLES || role in LEGACY_STAFF_ROLES
 
     /** True if the role may claim/advance treatment cases (veterinarian level). */
     fun isVetLevel(role: String?): Boolean =
@@ -63,4 +63,8 @@ object Roles {
 
     /** True if the role may manage staff accounts. */
     fun isStaffManager(role: String?): Boolean = role in STAFF_MANAGER_ROLES
+
+    /** True if the role uses the head-veterinarian side of the staff app. */
+    fun isHeadVet(role: String?): Boolean =
+        role == HEAD_VET || role == "branch_manager"
 }

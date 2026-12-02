@@ -1,5 +1,8 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.submissionDialogProperties
+import com.jcm.vetterment.features.components.SubmissionProgress
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +33,8 @@ fun PetOwnerAppointmentDetailScreen(
     var errorMessage by remember { mutableStateOf("") }
     var showCancelDialog by remember { mutableStateOf(false) }
     var isCancelling by remember { mutableStateOf(false) }
+    var cancelError by remember { mutableStateOf("") }
+    BackHandler(enabled = isCancelling) {}
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(appointmentId) {
@@ -56,42 +61,46 @@ fun PetOwnerAppointmentDetailScreen(
         isLoading = isLoading,
         errorMessage = errorMessage,
         isCancelling = isCancelling,
-        onBackClick = { navController.popBackStack() },
-        onCancelClick = { showCancelDialog = true }
+        onBackClick = { if (!isCancelling) navController.popBackStack() },
+        onCancelClick = { if (!isCancelling) { cancelError = ""; showCancelDialog = true } }
     )
 
     if (showCancelDialog) {
         AlertDialog(
-            onDismissRequest = { showCancelDialog = false },
+            onDismissRequest = { if (!isCancelling) showCancelDialog = false },
+            properties = submissionDialogProperties(isCancelling),
             title = { Text("Cancel Appointment") },
             text = {
-                Text("Are you sure you want to cancel this appointment? The clinic will be notified.")
+                Text(cancelError.ifBlank { "Cancel this appointment?" })
             },
             confirmButton = {
                 TextButton(
+                    enabled = !isCancelling,
                     onClick = {
-                        showCancelDialog = false
+                        if (isCancelling) return@TextButton
                         isCancelling = true
+                        cancelError = ""
                         coroutineScope.launch {
                             try {
                                 val success = GetAppointmentData.cancelAppointment(appointmentId)
                                 if (success) {
                                     appointment = appointment?.copy(status = "CANCELLED")
+                                    showCancelDialog = false
                                 } else {
-                                    errorMessage = "Failed to cancel appointment."
+                                    cancelError = "Unable to confirm cancellation. Check your appointments before retrying."
                                 }
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                errorMessage = "Something went wrong."
+                                cancelError = "Unable to confirm cancellation. Check your appointments before retrying."
                             } finally {
                                 isCancelling = false
                             }
                         }
                     }
-                ) { Text("Yes, Cancel") }
+                ) { if (isCancelling) SubmissionProgress("Cancelling...") else Text("Yes, Cancel") }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelDialog = false }) { Text("Keep") }
+                TextButton(onClick = { showCancelDialog = false }, enabled = !isCancelling) { Text("Keep") }
             }
         )
     }

@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,11 +36,11 @@ fun PetOwnerCasesScreen(navController: NavController) {
                 errorMessage = "Unable to load profile."
                 return@LaunchedEffect
             }
-            val pets = GetPetData.getPetsForOwner(profile.id)
+            val pets = GetPetData.getPetsForOwner(profile.id, reportFailure = true)
             val result = mutableListOf<Pair<Case, Pet?>>()
             pets.forEach { pet ->
                 val petId = pet.id ?: return@forEach
-                GetCaseData.getCasesForPet(petId).forEach { case ->
+                GetCaseData.getCasesForPet(petId, reportFailure = true).forEach { case ->
                     result.add(case to pet)
                 }
             }
@@ -71,13 +73,27 @@ fun PetOwnerCasesContent(
     errorMessage: String,
     onCaseClick: (Case) -> Unit
 ) {
-    val activeCases = casesWithPets.filter {
+    var query by rememberSaveable { mutableStateOf("") }
+    var type by rememberSaveable { mutableStateOf("All types") }
+    val filtered = casesWithPets.filter { (record, pet) ->
+        (type == "All types" || record.case_type == type) &&
+            matchesSearch(query, pet?.name, record.case_type, record.current_status, record.admission_date)
+    }
+    var visible by remember(query, type) { mutableIntStateOf(25) }
+    val page = filtered.sortedBy { (record, _) ->
+        when (record.current_status) {
+            "CANCELLED" -> 2
+            "COMPLETED", "DISCHARGED" -> 1
+            else -> 0
+        }
+    }.take(visible)
+    val activeCases = page.filter {
         it.first.current_status !in listOf("COMPLETED", "DISCHARGED", "CANCELLED")
     }
-    val completedCases = casesWithPets.filter {
+    val completedCases = page.filter {
         it.first.current_status in listOf("COMPLETED", "DISCHARGED")
     }
-    val cancelledCases = casesWithPets.filter {
+    val cancelledCases = page.filter {
         it.first.current_status == "CANCELLED"
     }
 
@@ -88,25 +104,20 @@ fun PetOwnerCasesContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Text("Cases", style = MaterialTheme.typography.headlineMedium)
+            Text("Medical Records", style = MaterialTheme.typography.headlineMedium)
+            ListSearch(query, { query = it }, "Search pet or record")
+            ListFilters(listOf("All types") + casesWithPets.map { it.first.case_type }.distinct(), type) { type = it }
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+            if (isLoading || errorMessage.isNotBlank()) {
+                ListStatus(isLoading, errorMessage, false, "")
                 return@PetOwnerScaffold
             }
 
-            if (casesWithPets.isEmpty()) {
+            if (filtered.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        "No cases yet.",
+                        "No medical records match these filters.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -157,6 +168,7 @@ fun PetOwnerCasesContent(
                         )
                     }
                 }
+                loadMoreItems(visible, filtered.size) { visible += 25 }
             }
         }
     }
@@ -188,52 +200,12 @@ private fun PetOwnerCaseSectionHeader(title: String, count: Int) {
 
 @Composable
 fun PetOwnerCaseCard(case: Case, pet: Pet?, onClick: () -> Unit) {
-    val isCompleted = case.current_status in listOf("COMPLETED", "DISCHARGED")
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = when (pet?.species?.uppercase()) {
-                    "DOG" -> "🐶"
-                    "CAT" -> "🐱"
-                    else  -> "🐾"
-                },
-                style = MaterialTheme.typography.headlineSmall
-            )
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = pet?.name ?: "Unknown Pet",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = case.case_type
-                        .lowercase()
-                        .replace("_", " ")
-                        .replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = CaseStages.displayName(case.current_status),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isCompleted)
-                        MaterialTheme.colorScheme.tertiary
-                    else
-                        MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
+    val type = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() }
+    val date = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded"
+    RecordLinkCard(
+        title = pet?.name ?: "Pet medical record",
+        subtitle = "$type | $date",
+        status = CaseStages.displayName(case.current_status),
+        onClick = onClick
+    )
 }

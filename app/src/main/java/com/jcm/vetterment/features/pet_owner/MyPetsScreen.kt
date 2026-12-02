@@ -2,6 +2,14 @@ package com.jcm.vetterment.features.pet_owner
 
 
 
+import com.jcm.vetterment.features.staff.cases.PatientModelPreview
+import com.jcm.vetterment.features.components.SubmissionProgress
+import com.jcm.vetterment.features.components.BreedField
+import com.jcm.vetterment.features.components.validOptionalBirthDate
+import com.jcm.vetterment.features.components.validOptionalWeight
+import com.jcm.vetterment.features.components.submissionDialogProperties
+import com.jcm.vetterment.features.components.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 
 import androidx.compose.foundation.layout.*
@@ -108,6 +116,7 @@ fun MyPetsScreen(navController: NavController) {
     var showAddPetDialog by remember { mutableStateOf(false) }
 
     var isCreatingPet by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf("") }
 
     val scope = rememberCoroutineScope()
 
@@ -133,7 +142,7 @@ fun MyPetsScreen(navController: NavController) {
 
             ownerId = profile.id
 
-            val ownedPets = GetPetData.getPetsForOwner(profile.id)
+            val ownedPets = GetPetData.getPetsForOwner(profile.id, reportFailure = true)
 
             pets = ownedPets
 
@@ -214,39 +223,27 @@ fun MyPetsScreen(navController: NavController) {
             ownerId = ownerId,
 
             isSaving = isCreatingPet,
+            writeError = createError,
 
-            onDismiss = { showAddPetDialog = false },
+            onDismiss = { if (!isCreatingPet) { showAddPetDialog = false; createError = "" } },
 
             onSave = { newPet ->
-
+                if (isCreatingPet) return@AddPetDialog
+                isCreatingPet = true
+                createError = ""
                 scope.launch {
-
-                    isCreatingPet = true
-
-                    val result = GetPetData.createPet(newPet)
-
-                    if (result.isSuccess) {
-
-                        val created = result.getOrNull()
-
-                        showAddPetDialog = false
-
-                        pets = GetPetData.getPetsForOwner(ownerId)
-
-                        created?.id?.let { id ->
-
-                            navController.navigate(PetOwnerRoutes.petDetail(id))
-
+                    try {
+                        val created = GetPetData.createPet(newPet).getOrNull()
+                        if (created != null) {
+                            pets = pets + created
+                            showAddPetDialog = false
+                            created.id?.let { navController.navigate(PetOwnerRoutes.petDetail(it)) }
+                        } else {
+                            createError = "Unable to confirm the pet was added. Check your pet list before retrying."
                         }
-
-                    } else {
-
-                        val error = result.exceptionOrNull()
-                        errorMessage = "Unable to add pet: ${error?.message ?: "Unknown error"}"
-
+                    } finally {
+                        isCreatingPet = false
                     }
-
-                    isCreatingPet = false
 
                 }
 
@@ -308,6 +305,14 @@ fun MyPetsContent(
 
 ) {
 
+    var query by rememberSaveable { mutableStateOf("") }
+    var species by rememberSaveable { mutableStateOf("All species") }
+    val filtered = pets.filter {
+        (species == "All species" || it.species.equals(species, ignoreCase = true)) &&
+            matchesSearch(query, it.name, it.nickname, it.breed, it.species)
+    }
+    var visible by remember(query, species) { mutableIntStateOf(25) }
+
     PetOwnerScaffold(
 
         navController = navController,
@@ -339,31 +344,20 @@ fun MyPetsContent(
         ) {
 
             Text("My Pets", style = MaterialTheme.typography.headlineMedium)
+            ListSearch(query, { query = it }, "Search pets")
+            ListFilters(listOf("All species", "Dog", "Cat"), species) { species = it }
+            if (pets.isNotEmpty() && filtered.isEmpty() && !isLoading && errorMessage.isBlank()) {
+                ListStatus(false, "", true, "No pets match these filters.")
+                return@PetOwnerScaffold
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
 
 
-            if (errorMessage.isNotBlank()) {
-
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-            }
-
-
-
-            if (isLoading) {
-
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-
-                    CircularProgressIndicator()
-
-                }
-
+            if (isLoading || errorMessage.isNotBlank()) {
+                ListStatus(isLoading, errorMessage, false, "")
                 return@PetOwnerScaffold
-
             }
 
 
@@ -424,7 +418,7 @@ fun MyPetsContent(
 
             ) {
 
-                items(pets) { pet ->
+                items(filtered.take(visible)) { pet ->
 
                     PetCard(
 
@@ -439,6 +433,7 @@ fun MyPetsContent(
                     )
 
                 }
+                loadMoreItems(visible, filtered.size) { visible += 25 }
 
             }
 
@@ -473,6 +468,7 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
     var showEditDialog by remember { mutableStateOf(false) }
 
     var isSaving by remember { mutableStateOf(false) }
+    var editError by remember { mutableStateOf("") }
 
     var showRemoveDialog by remember { mutableStateOf(false) }
 
@@ -554,31 +550,25 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
             pet = pet!!,
 
             isSaving = isSaving,
+            writeError = editError,
 
-            onDismiss = { showEditDialog = false },
+            onDismiss = { if (!isSaving) { showEditDialog = false; editError = "" } },
 
             onSave = { updatedPet ->
-
+                if (isSaving) return@EditPetDialog
+                isSaving = true
+                editError = ""
                 scope.launch {
-
-                    isSaving = true
-
-                    val result = GetPetData.updatePet(updatedPet)
-
-                    if (result.isSuccess) {
-
-                        pet = updatedPet
-
-                        showEditDialog = false
-
-                    } else {
-
-                        val error = result.exceptionOrNull()
-                        errorMessage = "Update failed: ${error?.message ?: "Unknown error"}"
-
+                    try {
+                        if (GetPetData.updatePet(updatedPet).getOrNull() == true) {
+                            pet = updatedPet
+                            showEditDialog = false
+                        } else {
+                            editError = "Unable to confirm the changes. Check the pet profile before retrying."
+                        }
+                    } finally {
+                        isSaving = false
                     }
-
-                    isSaving = false
 
                 }
 
@@ -596,6 +586,7 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
         AlertDialog(
 
             onDismissRequest = { if (!isRemoving) showRemoveDialog = false },
+            properties = submissionDialogProperties(isRemoving),
 
             title = { Text("Remove ${pet!!.name}") },
 
@@ -857,6 +848,7 @@ private fun PetOwnerPetDetailBody(
 
         // Section A: Pet Details
         PetDetailsCard(pet = pet, onEditClick = onEditClick)
+        pet.id?.let { PatientModelPreview(it) }
 
         // Section B: Next Vaccination
         NextVaccinationCard(nextVaccination = nextVaccination)
@@ -1548,6 +1540,7 @@ fun AddPetDialog(
 
     isSaving: Boolean,
 
+    writeError: String = "",
     onDismiss: () -> Unit,
 
     onSave: (Pet) -> Unit
@@ -1578,7 +1571,8 @@ fun AddPetDialog(
 
     AlertDialog(
 
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = submissionDialogProperties(isSaving),
 
         title = { Text("Add Pet") },
 
@@ -1586,17 +1580,13 @@ fun AddPetDialog(
 
             Column(
 
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().height(380.dp).verticalScroll(rememberScrollState()),
 
                 verticalArrangement = Arrangement.spacedBy(10.dp)
 
             ) {
 
-                if (validationError.isNotBlank()) {
-
-                    Text(validationError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-
-                }
+                Text(validationError.ifBlank { writeError }.ifBlank { " " }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 
 
 
@@ -1692,19 +1682,7 @@ fun AddPetDialog(
 
 
 
-                OutlinedTextField(
-
-                    value = breed,
-
-                    onValueChange = { breed = it },
-
-                    label = { Text("Breed") },
-
-                    singleLine = true,
-
-                    modifier = Modifier.fillMaxWidth()
-
-                )
+                BreedField(species, breed, { breed = it }, enabled = !isSaving)
 
 
 
@@ -1746,6 +1724,7 @@ fun AddPetDialog(
 
                     allowPastDates = true,
 
+                    enabled = !isSaving,
                     allowFutureDates = false
 
                 )
@@ -1786,6 +1765,15 @@ fun AddPetDialog(
 
                     }
 
+                    if (!validOptionalWeight(weightText)) {
+                        validationError = "Enter a weight greater than zero in kg."
+                        return@Button
+                    }
+                    if (!validOptionalBirthDate(birthDate)) {
+                        validationError = "Birthdate cannot be in the future."
+                        return@Button
+                    }
+                    validationError = ""
                     val newPet = Pet(
 
                         owner_id = ownerId,
@@ -1817,9 +1805,7 @@ fun AddPetDialog(
             ) {
 
                 if (isSaving) {
-
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-
+                    SubmissionProgress("Saving...")
                 } else {
 
                     Text("Add Pet")
@@ -1852,6 +1838,7 @@ fun EditPetDialog(
 
     pet: Pet,
 
+    writeError: String = "",
     onDismiss: () -> Unit,
 
     onSave: (Pet) -> Unit,
@@ -1868,6 +1855,7 @@ fun EditPetDialog(
 
     var weightText by remember { mutableStateOf(pet.weight?.toString() ?: "") }
 
+    var birthDate by remember { mutableStateOf(pet.birth_date.orEmpty()) }
     var allergies by remember { mutableStateOf(pet.known_allergies ?: "") }
 
     var conditions by remember { mutableStateOf(pet.pre_existing_conditions ?: "") }
@@ -1890,7 +1878,8 @@ fun EditPetDialog(
 
     AlertDialog(
 
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = submissionDialogProperties(isSaving),
 
         title = { Text("Edit Pet Information") },
 
@@ -1898,17 +1887,13 @@ fun EditPetDialog(
 
             Column(
 
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().height(380.dp).verticalScroll(rememberScrollState()),
 
                 verticalArrangement = Arrangement.spacedBy(10.dp)
 
             ) {
 
-                if (validationError.isNotBlank()) {
-
-                    Text(validationError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-
-                }
+                Text(validationError.ifBlank { writeError }.ifBlank { " " }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 
 
 
@@ -1968,24 +1953,14 @@ fun EditPetDialog(
 
 
 
-                OutlinedTextField(
-
-                    value = breed,
-
-                    onValueChange = { breed = it },
-
-                    label = { Text("Breed") },
-
-                    singleLine = true,
-
-                    modifier = Modifier.fillMaxWidth()
-
-                )
+                BreedField(pet.species, breed, { breed = it }, enabled = !isSaving)
 
 
+
+                DatePickerField(birthDate, "Birthdate", onValueChange = { birthDate = it },
+                    allowPastDates = true, allowFutureDates = false, enabled = !isSaving)
 
                 OutlinedTextField(
-
                     value = weightText,
 
                     onValueChange = { weightText = it },
@@ -2040,6 +2015,15 @@ fun EditPetDialog(
 
                     }
 
+                    if (!validOptionalWeight(weightText)) {
+                        validationError = "Enter a weight greater than zero in kg."
+                        return@Button
+                    }
+                    if (!validOptionalBirthDate(birthDate)) {
+                        validationError = "Birthdate cannot be in the future."
+                        return@Button
+                    }
+                    validationError = ""
                     val parsedWeight = weightText.toDoubleOrNull()
 
                     val updatedPet = pet.copy(
@@ -2051,6 +2035,7 @@ fun EditPetDialog(
                         breed = breed.trim().takeIf { it.isNotBlank() },
 
                         weight = parsedWeight,
+                        birth_date = birthDate.ifBlank { null },
 
                         known_allergies = allergies.trim().takeIf { it.isNotBlank() },
 
@@ -2069,9 +2054,7 @@ fun EditPetDialog(
             ) {
 
                 if (isSaving) {
-
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-
+                    SubmissionProgress("Saving...")
                 } else {
 
                     Text("Save")

@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -83,6 +84,7 @@ fun BookAppointmentScreen(navController: NavController) {
         }
     }
 
+    BackHandler(enabled = isSubmitting) {}
     BookAppointmentContent(
         pets = pets,
         isLoadingPets = isLoadingPets,
@@ -100,8 +102,9 @@ fun BookAppointmentScreen(navController: NavController) {
         onDateChange = { date = it },
         onTimeChange = { time = it },
         onReasonChange = { reason = it },
-        onBackClick = { navController.popBackStack() },
+        onBackClick = { if (!isSubmitting) navController.popBackStack() },
         onSubmit = {
+            if (isSubmitting) return@BookAppointmentContent
             val pet = selectedPet
             if (pet?.id == null) {
                 errorMessage = "Please select a pet."
@@ -186,7 +189,7 @@ fun BookAppointmentContent(
             TopAppBar(
                 title = { Text("Book Consultation") },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 }

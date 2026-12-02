@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import com.jcm.vetterment.ui.theme.DarkGreen
 import com.jcm.vetterment.ui.theme.MediumGreen
@@ -39,7 +40,8 @@ fun VettermentOutlinedTextField(
     isError: Boolean = false,
     supportingText: (@Composable (() -> Unit))? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
-    isPassword: Boolean = false
+    isPassword: Boolean = false,
+    enabled: Boolean = true
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -48,6 +50,7 @@ fun VettermentOutlinedTextField(
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier,
+        enabled = enabled,
         readOnly = readOnly,
         singleLine = singleLine,
         visualTransformation = if (isPassword && !passwordVisible) {
@@ -57,12 +60,16 @@ fun VettermentOutlinedTextField(
         } else {
             visualTransformation
         },
-        keyboardOptions = keyboardOptions,
+        keyboardOptions = if (isPassword) keyboardOptions.copy(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false
+        ) else keyboardOptions,
         isError = isError,
         supportingText = supportingText,
         trailingIcon = if (isPassword) {
             {
                 IconButton(
+                    enabled = enabled,
                     onClick = { passwordVisible = !passwordVisible }
                 ) {
                     Icon(
@@ -92,7 +99,8 @@ fun VettermentButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    loading: Boolean = false
 ) {
     Button(
         onClick = onClick,
@@ -100,7 +108,7 @@ fun VettermentButton(
         enabled = enabled,
         colors = vettermentButtonColors()
     ) {
-        Text(text)
+        if (loading) SubmissionProgress(text) else Text(text)
     }
 }
 

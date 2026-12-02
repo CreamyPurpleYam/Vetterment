@@ -8,5 +8,6 @@ data class Profile(
     val full_name: String,
     val email: String,
     val role: String,
-    val created_at: String? = null
+    val created_at: String? = null,
+    val deactivated_at: String? = null
 )

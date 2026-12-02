@@ -108,7 +108,8 @@ object GetPetData {
 
 
     suspend fun getPetById(
-        petId: String
+        petId: String,
+        includeInactive: Boolean = false
     ): Pet? {
 
         if (petId.isBlank()) {
@@ -122,7 +123,7 @@ object GetPetData {
                 .select {
                     filter {
                         eq("id", petId)
-                        eq("is_active", true)
+                        if (!includeInactive) eq("is_active", true)
                     }
                 }
                 .decodeSingle<Pet>()
@@ -162,7 +163,8 @@ object GetPetData {
 
 
     suspend fun getPetsForOwner(
-        ownerId: String
+        ownerId: String,
+        reportFailure: Boolean = false
     ): List<Pet> {
 
         if (ownerId.isBlank()) {
@@ -181,6 +183,7 @@ object GetPetData {
                 }
                 .decodeList<Pet>()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyList()
         }

@@ -21,10 +21,8 @@ import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.staff.cases.CaseStages
-import com.jcm.vetterment.navigation.AppointmentRoutes
 import com.jcm.vetterment.navigation.HeadVetRoutes
 import com.jcm.vetterment.navigation.CaseRoutes
-import com.jcm.vetterment.navigation.StaffRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetProfileData
@@ -84,11 +82,10 @@ fun BranchManagerDashboardScreen(navController: NavController) {
         isLoading = isLoading,
         errorMessage = errorMessage,
         onViewCasesClick = { navController.navigate(CaseRoutes.Cases) },
-        onViewAppointmentsClick = { navController.navigate(AppointmentRoutes.Appointments) },
+        onViewAppointmentsClick = { navController.navigate(HeadVetRoutes.Appointments) },
         onViewStaffClick = { navController.navigate(HeadVetRoutes.StaffList) },
-        onCreateStaffClick = { navController.navigate(HeadVetRoutes.CreateStaffAccount) },
         onCaseClick = { it.id?.let { id -> navController.navigate(CaseRoutes.caseDetails(id)) } },
-        onViewPatientsClick = { navController.navigate(StaffRoutes.Patients) },
+        onViewPatientsClick = { navController.navigate(HeadVetRoutes.Patients) },
         onManageSchedulesClick = { navController.navigate(HeadVetRoutes.Schedules) }
     )
 }
@@ -110,7 +107,6 @@ fun BranchManagerDashboardContent(
     onViewCasesClick: () -> Unit,
     onViewAppointmentsClick: () -> Unit,
     onViewStaffClick: () -> Unit,
-    onCreateStaffClick: () -> Unit,
     onCaseClick: (Case) -> Unit,
     onViewPatientsClick: () -> Unit,
     onManageSchedulesClick: () -> Unit
@@ -201,12 +197,6 @@ fun BranchManagerDashboardContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                QuickActionButton(
-                    label = "Add Staff",
-                    icon = Icons.Default.Add,
-                    modifier = Modifier.weight(1f),
-                    onClick = onCreateStaffClick
-                )
                 QuickActionButton(
                     label = "View Staff",
                     icon = Icons.Default.Group,

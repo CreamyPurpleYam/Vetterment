@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.staff.cases.CaseVisualizationSection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -149,6 +150,7 @@ private fun PetOwnerCaseDetailBody(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        CaseVisualizationSection(case, canManage = false)
         // ── Pet summary card ──────────────────────────────────────────────
         if (pet != null) {
             Card(modifier = Modifier.fillMaxWidth()) {

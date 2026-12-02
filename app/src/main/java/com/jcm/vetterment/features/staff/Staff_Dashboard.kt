@@ -19,14 +19,17 @@ import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.CaseProgress
 import com.jcm.vetterment.features.data_models.PatientListItem
 import com.jcm.vetterment.features.data_models.Pet
+import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.staff.appointments.AppointmentCard
 import com.jcm.vetterment.features.staff.cases.CaseStages
 import com.jcm.vetterment.navigation.AppointmentRoutes
 import com.jcm.vetterment.navigation.CaseRoutes
+import com.jcm.vetterment.navigation.HeadVetRoutes
 import com.jcm.vetterment.navigation.StaffRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetPetData
+import com.jcm.vetterment.supabase.GetProfileData
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 @Composable
@@ -50,6 +53,21 @@ fun StaffDashboardScreen(
     }
     var errorMessage by remember {
         mutableStateOf("")
+    }
+    var currentRole by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    // Defensive redirect: head-vet roles belong on the head-vet dashboard (covers a
+    // restored back stack after process death landing here from the old vet chrome).
+    LaunchedEffect(Unit) {
+        currentRole = GetProfileData.getCurrentRole()
+        if (Roles.isHeadVet(currentRole)) {
+            navController.navigate(HeadVetRoutes.Dashboard) {
+                popUpTo(StaffRoutes.Dashboard) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
     }
 
     LaunchedEffect(Unit) {

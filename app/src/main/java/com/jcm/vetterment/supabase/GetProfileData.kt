@@ -22,7 +22,7 @@ object GetProfileData {
     }
 
     suspend fun getCurrentRole(): String? {
-        return getCurrentProfile()?.role
+        return getCurrentProfile()?.takeIf { it.deactivated_at == null }?.role
     }
 
     suspend fun searchOwners(searchText: String): List<Profile> {
@@ -61,7 +61,7 @@ object GetProfileData {
         }
     }
 
-    suspend fun getProfilesByIds(profileIds: List<String>): Map<String, Profile> {
+    suspend fun getProfilesByIds(profileIds: List<String>, reportFailure: Boolean = false): Map<String, Profile> {
         if (profileIds.isEmpty()) return emptyMap()
         return try {
             val profiles = SupabaseClient.client
@@ -70,14 +70,15 @@ object GetProfileData {
                 .decodeList<Profile>()
             profiles.mapNotNull { p -> p.id?.let { id -> id to p } }.toMap()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyMap()
         }
     }
 
-    // ─── Staff management (head veterinarian only) ───────────────────────────
+    // ─── Employee roster and account management ───────────────────────────
 
-    suspend fun getAllStaff(): List<Profile> {
+    suspend fun getAllStaff(reportFailure: Boolean = false): List<Profile> {
         return try {
             SupabaseClient.client
                 .from("profiles")
@@ -91,6 +92,7 @@ object GetProfileData {
                 }
                 .decodeList<Profile>()
         } catch (e: Exception) {
+            if (reportFailure) throw e
             e.printStackTrace()
             emptyList()
         }
@@ -99,115 +101,56 @@ object GetProfileData {
     /**
      * Creates a staff account without affecting the current session.
      * Calls the `create_staff_account` Supabase DB function (SECURITY DEFINER).
-     * Returns the new profile's UUID on success, null on failure.
+     * Returns the new profile UUID.
      */
     suspend fun createStaffAccount(
         fullName: String,
         email: String,
         password: String,
         role: String
-    ): String? {
+    ): String {
         val normalizedRole = role.trim().lowercase()
-        if (normalizedRole !in Roles.CREATABLE_STAFF_ROLES) return null
+        require(normalizedRole in Roles.CREATABLE_STAFF_ROLES) { "Invalid role" }
 
         val normalizedEmail = email.trim().lowercase()
         val normalizedName = fullName.trim()
 
-        if (normalizedName.isBlank()) return null
-        if (normalizedEmail.isBlank()) return null
-        if (password.length < 8) return null
+        require(normalizedName.isNotBlank()) { "Full name is required" }
+        require(normalizedEmail.isNotBlank()) { "Email is required" }
+        require(password.length >= 8) { "Password must be at least 8 characters" }
 
-        return try {
-            val result = SupabaseClient.client
-                .postgrest
-                .rpc(
-                    "create_staff_account",
-                    mapOf(
-                        "p_email" to normalizedEmail,
-                        "p_password" to password,
-                        "p_full_name" to normalizedName,
-                        "p_role" to normalizedRole
-                    )
+        return SupabaseClient.client
+            .postgrest
+            .rpc(
+                "create_staff_account",
+                mapOf(
+                    "p_email" to normalizedEmail,
+                    "p_password" to password,
+                    "p_full_name" to normalizedName,
+                    "p_role" to normalizedRole
                 )
-            result.decodeAs<String>()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            if (e.message?.contains("already registered", ignoreCase = true) == true ||
-                e.message?.contains("duplicate key", ignoreCase = true) == true
-            ) {
-                System.err.println("create_staff_account: email already registered")
-            }
-            null
-        }
+            )
+            .decodeAs<String>()
     }
 
-    // ─── Staff management - Update/Delete (Branch Manager only) ──────────────────
-
-    /**
-     * Updates a staff member's profile information.
-     * Only allows updating full_name and role for security.
-     */
     suspend fun updateStaffProfile(
         profileId: String,
-        fullName: String? = null,
-        role: String? = null
-    ): Result<Boolean> {
-        if (profileId.isBlank()) return Result.failure(IllegalArgumentException("Profile ID is blank"))
-
-        val updates = mutableMapOf<String, Any?>()
-        fullName?.let { updates["full_name"] = it.trim().takeIf { it.isNotBlank() } }
-        role?.let {
-            val normalizedRole = it.trim().lowercase()
-            if (normalizedRole in Roles.EDITABLE_STAFF_ROLES) {
-                updates["role"] = normalizedRole
-            }
-        }
-
-        if (updates.isEmpty()) return Result.failure(IllegalArgumentException("No valid updates provided"))
-
-        return try {
-            // PostgREST reports 0-row updates as success, so verify the write
-            // actually landed before claiming it did.
-            val updatedRows = SupabaseClient.client
-                .from("profiles")
-                .update(updates) {
-                    filter { eq("id", profileId) }
-                    select()
-                }
-                .decodeList<Profile>()
-
-            if (updatedRows.isEmpty()) {
-                Result.failure(IllegalStateException("Staff member not found or no permission"))
-            } else {
-                Result.success(true)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            Result.failure(e)
-        }
+        fullName: String?,
+        role: String?
+    ): Result<Boolean> = runCatching {
+        SupabaseClient.client.postgrest.rpc(
+            "edit_staff_account",
+            mapOf(
+                "p_id" to profileId,
+                "p_full_name" to requireNotNull(fullName),
+                "p_role" to requireNotNull(role)
+            )
+        ).decodeAs<Boolean>()
     }
 
-    /**
-     * Deletes a staff member's profile.
-     * This should be used with caution - consider deactivating instead.
-     */
-    suspend fun deleteStaffProfile(profileId: String): Boolean {
-        if (profileId.isBlank()) return false
-
-        return try {
-            // PostgREST reports 0-row deletes as success, so verify the row
-            // was actually removed before claiming it was.
-            val deletedRows = SupabaseClient.client
-                .from("profiles")
-                .delete {
-                    filter { eq("id", profileId) }
-                    select()
-                }
-                .decodeList<Profile>()
-            deletedRows.isNotEmpty()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            false
-        }
-    }
+    suspend fun deactivateStaffProfile(profileId: String): Boolean =
+        SupabaseClient.client.postgrest.rpc(
+            "deactivate_staff_account",
+            mapOf("p_id" to profileId)
+        ).decodeAs<Boolean>()
 }

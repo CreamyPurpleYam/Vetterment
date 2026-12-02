@@ -1,5 +1,8 @@
 package com.jcm.vetterment.features.staff.appointments
 
+import com.jcm.vetterment.features.components.submissionDialogProperties
+import com.jcm.vetterment.features.components.SubmissionProgress
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +39,8 @@ fun AppointmentDetailScreen(
     var pendingAction by remember { mutableStateOf("") }
     var showCancelDialog by remember { mutableStateOf(false) }
     var cancelNotes by remember { mutableStateOf("") }
+
+    BackHandler(enabled = isActioning || pendingAction.isNotBlank()) {}
 
     // Initial load
     LaunchedEffect(appointmentId) {
@@ -74,7 +79,11 @@ fun AppointmentDetailScreen(
                     val success = GetAppointmentData.cancelAppointment(
                         appointmentId, cancelNotes
                     )
-                    if (success) appointment = appointment?.copy(status = "CANCELLED")
+                    if (success) {
+                        appointment = appointment?.copy(status = "CANCELLED")
+                        showCancelDialog = false
+                        cancelNotes = ""
+                    }
                     else actionError = "Failed to cancel appointment."
                 }
                 "NO_SHOW" -> {
@@ -127,23 +136,26 @@ fun AppointmentDetailScreen(
         isActioning = isActioning,
         errorMessage = errorMessage,
         actionError = actionError,
-        onBackClick = { navController.popBackStack() },
-        onConfirmClick = { pendingAction = "CONFIRM" },
-        onCancelClick = { showCancelDialog = true },
-        onNoShowClick = { pendingAction = "NO_SHOW" },
-        onCheckInClick = { pendingAction = "CHECK_IN" },
-        onOpenCaseClick = { pendingAction = "OPEN_CASE" }
+        onBackClick = { if (pendingAction.isBlank() && !isActioning) navController.popBackStack() },
+        onConfirmClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "CONFIRM" },
+        onCancelClick = { if (pendingAction.isBlank() && !isActioning) { actionError = ""; showCancelDialog = true } },
+        onNoShowClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "NO_SHOW" },
+        onCheckInClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "CHECK_IN" },
+        onOpenCaseClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "OPEN_CASE" }
     )
 
     if (showCancelDialog) {
         AlertDialog(
-            onDismissRequest = { showCancelDialog = false },
+            onDismissRequest = { if (pendingAction.isBlank()) showCancelDialog = false },
+            properties = submissionDialogProperties(pendingAction.isNotBlank()),
             title = { Text("Cancel Appointment") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Add an optional reason for cancellation.")
+                    if (actionError.isNotBlank()) Text(actionError, color = MaterialTheme.colorScheme.error)
                     OutlinedTextField(
                         value = cancelNotes,
+                        enabled = pendingAction.isBlank(),
                         onValueChange = { cancelNotes = it },
                         label = { Text("Reason (optional)") },
                         modifier = Modifier.fillMaxWidth(),
@@ -153,13 +165,14 @@ fun AppointmentDetailScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    showCancelDialog = false
-                    pendingAction = "CANCEL"
-                }) { Text("Confirm") }
+                TextButton(enabled = pendingAction.isBlank(), onClick = {
+                    if (pendingAction.isBlank()) pendingAction = "CANCEL"
+                }) {
+                    if (pendingAction.isNotBlank()) SubmissionProgress("Cancelling...") else Text("Confirm")
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showCancelDialog = false }) { Text("Back") }
+                TextButton(enabled = pendingAction.isBlank(), onClick = { showCancelDialog = false }) { Text("Back") }
             }
         )
     }
@@ -197,7 +210,7 @@ fun AppointmentDetailContent(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !isActioning) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 }

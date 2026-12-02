@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.staff.cases
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jcm.vetterment.features.components.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,9 +14,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.jcm.vetterment.features.branchmanager.BranchManagerScaffold
 import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
+import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.staff.StaffScaffold
 import com.jcm.vetterment.navigation.CaseRoutes
 import com.jcm.vetterment.supabase.GetCaseData
@@ -30,11 +34,14 @@ fun CasesScreen(navController: NavController) {
     var errorMessage by remember { mutableStateOf("") }
     var pets by remember { mutableStateOf<Map<String, Pet>>(emptyMap()) }
     var vets by remember { mutableStateOf<Map<String, Profile>>(emptyMap()) }
+    var currentRole by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         isLoading = true
         errorMessage = ""
         try {
+            currentRole = GetProfileData.getCurrentRole()
+
             val fetchedCases = GetCaseData.getAllCases()
             cases = GetCaseData.getAllCases()
 
@@ -64,6 +71,7 @@ fun CasesScreen(navController: NavController) {
         vets = vets,
         isLoading = isLoading,
         errorMessage = errorMessage,
+        isHeadVet = Roles.isHeadVet(currentRole),
         onCaseClick = { it.id?.let { id -> navController.navigate(CaseRoutes.caseDetails(id)) } },
         onCreateCaseClick = { navController.navigate(CaseRoutes.SearchPetForCase) }
     )
@@ -79,15 +87,32 @@ fun CasesContent(
     isLoading: Boolean,
     errorMessage: String,
     vets: Map<String, Profile>,
+    isHeadVet: Boolean,
     onCaseClick: (Case) -> Unit,
     onCreateCaseClick: () -> Unit
 ) {
-    val activeCases    = cases.filter { it.current_status !in listOf("COMPLETED", "DISCHARGED") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var type by rememberSaveable { mutableStateOf("All types") }
+    val matching = cases.filter { record ->
+        (type == "All types" || record.case_type == type) &&
+            matchesSearch(query, pets[record.pet_id]?.name, record.case_type, record.current_status,
+                vets[record.assigned_vet_id]?.full_name)
+    }
+    var visible by remember(query, type) { mutableIntStateOf(25) }
+    val page = matching.sortedBy { record ->
+        when {
+            record.current_status in listOf("COMPLETED", "DISCHARGED") -> 2
+            record.assigned_vet_id != null -> 1
+            else -> 0
+        }
+    }.take(visible)
+    val activeCases = page.filter { it.current_status !in listOf("COMPLETED", "DISCHARGED") }
     val unassignedCases = activeCases.filter { it.assigned_vet_id == null }
     val assignedCases   = activeCases.filter { it.assigned_vet_id != null }
-    val completedCases  = cases.filter { it.current_status in listOf("COMPLETED", "DISCHARGED") }
+    val completedCases = page.filter { it.current_status in listOf("COMPLETED", "DISCHARGED") }
 
-    StaffScaffold(
+    CasesScaffold(
+        isHeadVet = isHeadVet,
         navController = navController,
         floatingActionButton = {
             FloatingActionButton(onClick = onCreateCaseClick) {
@@ -101,7 +126,8 @@ fun CasesContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Text("Cases", style = MaterialTheme.typography.headlineMedium)
+            ListSearch(query, { query = it }, "Search pet, veterinarian or record")
+            ListFilters(listOf("All types") + cases.map { it.case_type }.distinct(), type) { type = it }
             Spacer(modifier = Modifier.height(12.dp))
 
             if (errorMessage.isNotBlank()) {
@@ -113,16 +139,16 @@ fun CasesContent(
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                return@StaffScaffold
+                return@CasesScaffold
             }
 
-            if (cases.isEmpty()) {
+            if (matching.isEmpty()) {
                 Text(
-                    "No cases yet.",
+                    "No cases match these filters.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                return@StaffScaffold
+                return@CasesScaffold
             }
 
             LazyColumn(
@@ -166,12 +192,36 @@ fun CasesContent(
                         )
                     }
                 }
+                loadMoreItems(visible, matching.size) { visible += 25 }
             }
         }
     }
 }
 
 // ─── Helper composables ───────────────────────────────────────────────────────
+
+/** Picks the bottom bar by role: head-vet roles get the head-vet bar, other staff the vet bar. */
+@Composable
+private fun CasesScaffold(
+    isHeadVet: Boolean,
+    navController: NavController,
+    floatingActionButton: @Composable () -> Unit,
+    content: @Composable (PaddingValues) -> Unit
+) {
+    if (isHeadVet) {
+        BranchManagerScaffold(
+            navController = navController,
+            floatingActionButton = floatingActionButton,
+            content = content
+        )
+    } else {
+        StaffScaffold(
+            navController = navController,
+            floatingActionButton = floatingActionButton,
+            content = content
+        )
+    }
+}
 
 @Composable
 private fun CaseSectionHeader(title: String, count: Int) {

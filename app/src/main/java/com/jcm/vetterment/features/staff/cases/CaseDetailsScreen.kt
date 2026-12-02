@@ -1,5 +1,10 @@
 package com.jcm.vetterment.features.staff.cases
 
+import com.jcm.vetterment.features.components.clinicalDisplayText
+import com.jcm.vetterment.features.staff.cases.CaseVisualizationSection
+import com.jcm.vetterment.features.components.submissionDialogProperties
+import com.jcm.vetterment.features.components.SubmissionProgress
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +58,12 @@ fun CaseDetailsScreen(
     var showAddMedicationDialog by remember { mutableStateOf(false) }
     var medicationToDiscontinue by remember { mutableStateOf<Medication?>(null) }
     var isDiscontinuing by remember { mutableStateOf(false) }
+    var isEditingCase by remember { mutableStateOf(false) }
+    var isRecordingPickup by remember { mutableStateOf(false) }
+    var editError by remember { mutableStateOf("") }
+    var advanceError by remember { mutableStateOf("") }
+    val writePending = isAdvancing || isClaiming || isDiscontinuing || isEditingCase || isRecordingPickup
+    BackHandler(enabled = writePending) {}
 
     // Initial load — keyed on caseId, not a boolean flag
     LaunchedEffect(caseId) {
@@ -67,7 +78,7 @@ fun CaseDetailsScreen(
             case = fetchedCase
             currentProfile = GetProfileData.getCurrentProfile()
             progress = GetCaseData.getProgressForCase(caseId)
-            pet = GetPetData.getPetById(fetchedCase.pet_id)
+            pet = GetPetData.getPetById(fetchedCase.pet_id, includeInactive = true)
             pet?.let { owner = GetProfileData.getProfileById(it.owner_id) }
             assignedVet = fetchedCase.assigned_vet_id?.let {
                 GetProfileData.getProfileById(it)
@@ -90,15 +101,17 @@ fun CaseDetailsScreen(
                 notes = advanceNotes
             )
             if (updated != null) {
-                case = updated
+                case = updated.case
+                errorMessage = updated.warning.orEmpty()
                 progress = GetCaseData.getProgressForCase(caseId)
+                showAdvanceDialog = false
                 advanceNotes = ""
             } else {
-                errorMessage = "Could not advance status. Make sure the case is claimed."
+                advanceError = "Unable to confirm the status update. Check the case before retrying."
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            errorMessage = "Failed to update status."
+            advanceError = "Unable to confirm the status update. Check the case before retrying."
         } finally {
             isAdvancing = false
         }
@@ -137,18 +150,36 @@ fun CaseDetailsScreen(
         isLoading = isLoading,
         errorMessage = errorMessage,
         isClaiming = isClaiming,
-        onBackClick = { navController.popBackStack() },
-        onAdvanceClick = { showAdvanceDialog = true },
-        onClaimClick = { isClaiming = true },
-        onEditClick = { showEditDialog = true },
+        writePending = writePending,
+        onBackClick = { if (!writePending) navController.popBackStack() },
+        onAdvanceClick = { if (!writePending) { advanceError = ""; showAdvanceDialog = true } },
+        onClaimClick = { if (!writePending) isClaiming = true },
+        onEditClick = { if (!writePending) { editError = ""; showEditDialog = true } },
+        onRecordPickup = {
+            if (writePending || isRecordingPickup) return@CaseDetailsContent
+            isRecordingPickup = true
+            coroutineScope.launch {
+                try {
+                    val updated = GetCaseData.updateCaseDetails(
+                        caseId = caseId,
+                        actualDischargeDate = com.jcm.vetterment.supabase.clinicDate()
+                    )
+                    if (updated) case = GetCaseData.getCaseById(caseId) ?: case
+                    else errorMessage = "Unable to confirm pickup. Check the case before retrying."
+                } finally {
+                    isRecordingPickup = false
+                }
+            }
+        },
         medications = medications,
-        onAddMedicationClick = { showAddMedicationDialog = true },
-        onDiscontinueMedicationClick = { medicationToDiscontinue = it },
+        onAddMedicationClick = { if (!writePending) showAddMedicationDialog = true },
+        onDiscontinueMedicationClick = { if (!writePending) medicationToDiscontinue = it },
     )
 
     if (medicationToDiscontinue != null) {
         AlertDialog(
             onDismissRequest = { if (!isDiscontinuing) medicationToDiscontinue = null },
+            properties = submissionDialogProperties(isDiscontinuing),
             title = { Text("Discontinue Medication") },
             text = {
                 Text(
@@ -192,50 +223,52 @@ fun CaseDetailsScreen(
             caseType = case?.case_type ?: "",
             notes = advanceNotes,
             onNotesChange = { advanceNotes = it },
-            onConfirm = {
-                showAdvanceDialog = false
-                isAdvancing = true
-            },
-            onDismiss = { showAdvanceDialog = false }
+            onConfirm = { if (!writePending) { advanceError = ""; isAdvancing = true } },
+            isSubmitting = isAdvancing,
+            error = advanceError,
+            onDismiss = { if (!isAdvancing) showAdvanceDialog = false }
         )
     }
 
     if (showEditDialog && case != null) {
         EditCaseDetailsDialog(
             case = case!!,
+            isSaving = isEditingCase,
+            error = editError,
             onConfirm = { updates ->
-                showEditDialog = false
-                // Optimistic local update
-                case = case!!.copy(
-                    diagnosis = updates.diagnosis ?: case!!.diagnosis,
-                    treatment_plan = updates.treatmentPlan ?: case!!.treatment_plan,
-                    medication_instructions = updates.medicationInstructions
-                        ?: case!!.medication_instructions,
-                    notes = updates.notes ?: case!!.notes,
-                    discharge_summary = updates.dischargeSummary ?: case!!.discharge_summary,
-                    admission_date = updates.admissionDate ?: case!!.admission_date,
-                    expected_discharge_date = updates.expectedDischargeDate
-                        ?: case!!.expected_discharge_date,
-                    actual_discharge_date = updates.actualDischargeDate
-                        ?: case!!.actual_discharge_date
-                )
-                // Persist to Supabase in background — a failed save must not
-                // keep looking successful, so re-sync from the database.
+                if (isEditingCase) return@EditCaseDetailsDialog
+                isEditingCase = true
+                editError = ""
                 coroutineScope.launch {
-                    val saved = GetCaseData.updateCaseDetails(
-                        caseId = caseId,
-                        diagnosis = updates.diagnosis,
-                        treatmentPlan = updates.treatmentPlan,
-                        medicationInstructions = updates.medicationInstructions,
-                        notes = updates.notes,
-                        dischargeSummary = updates.dischargeSummary,
-                        admissionDate = updates.admissionDate,
-                        expectedDischargeDate = updates.expectedDischargeDate,
-                        actualDischargeDate = updates.actualDischargeDate
-                    )
-                    if (!saved) {
-                        errorMessage = "Failed to save case details."
-                        GetCaseData.getCaseById(caseId)?.let { case = it }
+                    try {
+                        val saved = GetCaseData.updateCaseDetails(
+                            caseId = caseId,
+                            diagnosis = updates.diagnosis,
+                            treatmentPlan = updates.treatmentPlan,
+                            medicationInstructions = updates.medicationInstructions,
+                            notes = updates.notes,
+                            dischargeSummary = updates.dischargeSummary,
+                            admissionDate = updates.admissionDate,
+                            expectedDischargeDate = updates.expectedDischargeDate,
+                            actualDischargeDate = updates.actualDischargeDate
+                        )
+                        if (saved) {
+                            case = GetCaseData.getCaseById(caseId) ?: case?.copy(
+                                diagnosis = updates.diagnosis ?: case?.diagnosis,
+                                treatment_plan = updates.treatmentPlan ?: case?.treatment_plan,
+                                medication_instructions = updates.medicationInstructions ?: case?.medication_instructions,
+                                notes = updates.notes ?: case?.notes,
+                                discharge_summary = updates.dischargeSummary ?: case?.discharge_summary,
+                                admission_date = updates.admissionDate ?: case?.admission_date,
+                                expected_discharge_date = updates.expectedDischargeDate ?: case?.expected_discharge_date,
+                                actual_discharge_date = updates.actualDischargeDate ?: case?.actual_discharge_date
+                            )
+                            showEditDialog = false
+                        } else {
+                            editError = "Unable to confirm the changes. Check the case before retrying."
+                        }
+                    } finally {
+                        isEditingCase = false
                     }
                 }
             },
@@ -271,10 +304,12 @@ fun CaseDetailsContent(
     isLoading: Boolean,
     errorMessage: String,
     isClaiming: Boolean,
+    writePending: Boolean = false,
     onBackClick: () -> Unit,
     onAdvanceClick: () -> Unit,
     onClaimClick: () -> Unit,
     onEditClick: () -> Unit,
+    onRecordPickup: () -> Unit,
     medications: List<Medication>,
     onAddMedicationClick: () -> Unit,
     onDiscontinueMedicationClick: (Medication) -> Unit,
@@ -283,8 +318,23 @@ fun CaseDetailsContent(
     val isClaimed = case?.assigned_vet_id != null
     val isVet = Roles.isVetLevel(currentProfile?.role)
     val canEdit = isClaimed && !isCompleted && isVet
+    var confirmPickup by remember { mutableStateOf(false) }
+    if (confirmPickup) {
+        AlertDialog(
+            title = { Text("Record pickup?") },
+            text = { Text("Confirm that the pet has left the clinic today.") },
+            onDismissRequest = { confirmPickup = false },
+            confirmButton = { TextButton(onClick = { confirmPickup = false; onRecordPickup() }) { Text("Record pickup") } },
+            dismissButton = { TextButton(onClick = { confirmPickup = false }) { Text("Cancel") } }
+        )
+    }
 
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(errorMessage, case?.id) {
+        if (case != null && errorMessage.isNotBlank()) snackbar.showSnackbar(errorMessage)
+    }
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -304,12 +354,15 @@ fun CaseDetailsContent(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = !writePending) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
                 },
                 actions = {
-                    if (canEdit) {
+                    if (isVet && isClaimed && case?.current_status == "DISCHARGED" && case.actual_discharge_date.isNullOrBlank()) {
+                        TextButton(onClick = { confirmPickup = true }, enabled = !writePending) { Text("Record pickup") }
+                    }
+                    if (canEdit && !writePending) {
                         IconButton(onClick = onEditClick) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit clinical details")
                         }
@@ -327,7 +380,7 @@ fun CaseDetailsContent(
                 isLoading -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
-                errorMessage.isNotBlank() -> {
+                errorMessage.isNotBlank() && case == null -> {
                     Text(
                         text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
@@ -335,6 +388,9 @@ fun CaseDetailsContent(
                             .align(Alignment.Center)
                             .padding(24.dp)
                     )
+                }
+                writePending && case != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    SubmissionProgress("Saving...")
                 }
                 case != null -> {
                     CaseDetailsBody(
@@ -378,6 +434,7 @@ private fun CaseDetailsBody(
     val currentIndex = stages.indexOf(case.current_status)
     val isCompleted = case.current_status in listOf("COMPLETED", "DISCHARGED")
     val isClaimed = case.assigned_vet_id != null
+    val canManagePrescriptions = isClaimed && Roles.isVetLevel(currentProfile?.role)
     val canClaim =
         Roles.isVetLevel(currentProfile?.role) &&
                 case.assigned_vet_id == null &&
@@ -391,6 +448,7 @@ private fun CaseDetailsBody(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        CaseVisualizationSection(case, canManage = Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null)
         // ── Patient summary ───────────────────────────────────────────────
         if (pet != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -552,7 +610,7 @@ private fun CaseDetailsBody(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
             )
-            if (isClaimed && !isCompleted) {
+            if (canManagePrescriptions && !isCompleted) {
                 TextButton(onClick = onAddMedicationClick) { Text("+ Add") }
             }
         }
@@ -566,7 +624,7 @@ private fun CaseDetailsBody(
             medications.filter { it.is_active }.forEach { med ->
                 MedicationCard(
                     medication = med,
-                    onDiscontinueClick = if (isClaimed && !isCompleted) {
+                    onDiscontinueClick = if (canManagePrescriptions) {
                         { onDiscontinueMedicationClick(med) }
                     } else null
                 )
@@ -691,6 +749,8 @@ private data class CaseDetailsEdits(
 @Composable
 private fun EditCaseDetailsDialog(
     case: Case,
+    isSaving: Boolean,
+    error: String,
     onConfirm: (CaseDetailsEdits) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -708,16 +768,17 @@ private fun EditCaseDetailsDialog(
     var actualDischargeDate by remember {
         mutableStateOf(case.actual_discharge_date ?: "")
     }
-    var isSaving by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = submissionDialogProperties(isSaving),
         title = { Text("Edit Clinical Details") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 EditField("Diagnosis", diagnosis) { diagnosis = it }
                 EditField("Treatment Plan", treatmentPlan, minLines = 2) {
                     treatmentPlan = it
@@ -729,21 +790,18 @@ private fun EditCaseDetailsDialog(
                 EditField("Discharge Summary", dischargeSummary, minLines = 2) {
                     dischargeSummary = it
                 }
-                EditField("Admission Date (YYYY-MM-DD)", admissionDate) {
-                    admissionDate = it
-                }
-                EditField("Expected Discharge (YYYY-MM-DD)", expectedDischargeDate) {
-                    expectedDischargeDate = it
-                }
-                EditField("Actual Discharge (YYYY-MM-DD)", actualDischargeDate) {
-                    actualDischargeDate = it
-                }
+                DatePickerField(admissionDate, "Admission Date", onValueChange = { admissionDate = it },
+                    allowPastDates = true, allowFutureDates = false, enabled = !isSaving)
+                DatePickerField(expectedDischargeDate, "Expected Discharge", onValueChange = { expectedDischargeDate = it },
+                    allowPastDates = true, enabled = !isSaving)
+                DatePickerField(actualDischargeDate, "Actual Discharge", onValueChange = { actualDischargeDate = it },
+                    allowPastDates = true, allowFutureDates = false, enabled = !isSaving)
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    isSaving = true
+                    if (isSaving) return@TextButton
                     val edits = CaseDetailsEdits(
                         diagnosis = diagnosis.trim().takeIf { it.isNotBlank() },
                         treatmentPlan = treatmentPlan.trim().takeIf { it.isNotBlank() },
@@ -761,7 +819,7 @@ private fun EditCaseDetailsDialog(
                     onConfirm(edits)
                 },
                 enabled = !isSaving
-            ) { Text("Save") }
+            ) { if (isSaving) SubmissionProgress("Saving...") else Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
@@ -793,6 +851,8 @@ private fun AdvanceStatusDialog(
     currentStatus: String,
     caseType: String,
     notes: String,
+    isSubmitting: Boolean,
+    error: String,
     onNotesChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
@@ -803,13 +863,16 @@ private fun AdvanceStatusDialog(
         CaseStages.displayName(stages[currentIndex + 1]) else return
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        properties = submissionDialogProperties(isSubmitting),
         title = { Text("Advance to $nextStatus?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 Text("You can add optional notes for this status update.")
                 OutlinedTextField(
                     value = notes,
+                    enabled = !isSubmitting,
                     onValueChange = onNotesChange,
                     label = { Text("Notes (optional)") },
                     modifier = Modifier.fillMaxWidth(),
@@ -819,10 +882,12 @@ private fun AdvanceStatusDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Confirm") }
+            TextButton(onClick = onConfirm, enabled = !isSubmitting) {
+                if (isSubmitting) SubmissionProgress("Saving...") else Text("Confirm")
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !isSubmitting) { Text("Cancel") }
         }
     )
 }
@@ -843,7 +908,7 @@ private fun CaseDetailRow(label: String, value: String) {
             modifier = Modifier.weight(0.4f)
         )
         Text(
-            text = value,
+            text = clinicalDisplayText(value),
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(0.6f)
         )
@@ -1033,9 +1098,15 @@ private fun AddMedicationDialog(
             TextButton(
                 enabled = !isSaving && name.isNotBlank() && dosage.isNotBlank() && startDate.isNotBlank(),
                 onClick = {
+                    if (isSaving) return@TextButton
+                    if (endDate.isNotBlank() && endDate < startDate) {
+                        errorMessage = "End date must be on or after the start date."
+                        return@TextButton
+                    }
+                    isSaving = true
+                    errorMessage = null
                     coroutineScope.launch {
-                        isSaving = true
-                        errorMessage = null
+                        try {
                         val result = GetMedicationData.addMedication(
                             Medication(
                                 case_id = caseId,
@@ -1047,13 +1118,15 @@ private fun AddMedicationDialog(
                                 special_instructions = specialInstructions.trim().ifBlank { null }
                             )
                         )
-                        isSaving = false
-                        if (result != null) onSuccess()
-                        else errorMessage = "Failed to save. Please try again."
+                            if (result != null) onSuccess()
+                            else errorMessage = "Unable to confirm the prescription. Check the case before retrying."
+                        } finally {
+                            isSaving = false
+                        }
                     }
                 }
             ) {
-                if (isSaving) CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                if (isSaving) SubmissionProgress("Saving...")
                 else Text("Add")
             }
         },

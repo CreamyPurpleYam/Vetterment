@@ -108,7 +108,7 @@ object GetScheduleData {
 
         // Client-side guard; RLS on vet_schedules is the real gate.
         val currentRole = GetProfileData.getCurrentRole()
-        if (!Roles.isStaffManager(currentRole)) {
+        if (!Roles.isHeadVet(currentRole)) {
             return Result.failure(IllegalStateException("Only the head veterinarian can manage schedules."))
         }
 

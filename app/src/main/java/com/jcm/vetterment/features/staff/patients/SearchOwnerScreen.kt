@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.staff.patients
 
+import com.jcm.vetterment.features.components.ListSearch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,13 +98,7 @@ fun SearchOwnerContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search owner by name or email") },
-                singleLine = true
-            )
+            ListSearch(searchText, onSearchChange, "Search owner by name or email")
 
             Spacer(modifier = Modifier.height(12.dp))
 
