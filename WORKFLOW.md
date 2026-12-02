@@ -34,9 +34,9 @@ Owners may report and edit allergies and pre-existing conditions for their own p
 
 - Only Veterinarian and Head Veterinarian can generate models, after examining the patient and recording clinical findings.
 - Use a separate full-body pet photograph. Remove the background and use Bria to prepare a standardized neutral standing image solely for Tripo. Generate a body model from that single image, convert to GLB if needed, and display it in Android.
-- Reuse the body model across cases where appropriate. Keep anatomical findings and highlights case-specific. AI-generated profile pictures, multi-view galleries, and extra photography features are outside scope.
-- Demo import uses **Medical Case → Manage visualization**. Select a full-body photo and save a copy for the laptop. In the existing Bria Python environment, run `python tools/3d/prepare_body_photo.py PHOTO prepared.png --env-file EXTERNAL_BRIA_ENV`. Generate one body from the resulting PNG in Tripo Studio and export it. Use a new output path for each run.
-- Normalize the Studio export and render its preview with `blender --background --factory-startup --python-exit-code 1 --python tools/3d/normalize_body_model.py -- MODEL output.glb --thumbnail output.png`. Import the GLB first, then use **Attach PNG preview** on the saved case model. For a no-credit demo, use the GLB and PNG in `tools/3d/demo`. Android verifies the model file before linking it to the case.
+- Store the left, right, front, and back slots as reusable patient references. Only the left-side photograph feeds generation. Review the original and standardized image and confirm before submitting the Studio job.
+- Reuse existing models or approved left-side photographs across cases. Review a newly saved model before applying it to a case. Each case retains its linked version until explicitly changed. Keep anatomical findings and highlights case-specific.
+- The [laptop worker](tools/3d/README.md) runs Bria, Tripo Studio MCP, Blender, and private model storage. GLB and PNG imports are development tools available in debug builds.
 
 ## Navigation and list screens
 

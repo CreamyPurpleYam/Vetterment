@@ -51,7 +51,7 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
         val background = MaterialTheme.colorScheme.surface.toArgb()
         var attempt by remember(model.id) { mutableIntStateOf(0) }
         key(model.id, attempt) {
-            var stage by remember { mutableStateOf("Checking model access?") }
+            var stage by remember { mutableStateOf("Loading Model?") }
             var error by remember { mutableStateOf<String?>(null) }
             var mesh by remember { mutableStateOf<BodyMesh?>(null) }
             val start = remember { now() }
@@ -66,13 +66,13 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                         withContext(Dispatchers.Main.immediate) {
                             if (starting) {
                                 downloaded = true
-                                stage = "Downloading model?"
+                                stage = "Loading Model?"
                             } else {
                                 downloadMs = now() - downloadStart
                             }
                         }
                     }) { bytes ->
-                        withContext(Dispatchers.Main.immediate) { stage = "Preparing model?" }
+                        withContext(Dispatchers.Main.immediate) { stage = "Loading Model?" }
                         val parseStart = now()
                         try {
                             withContext(Dispatchers.Default) {
@@ -83,20 +83,23 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                             withContext(Dispatchers.Main.immediate) { parseMs += now() - parseStart }
                         }
                     }
-                    stage = "Rendering model?"
+                    stage = "Loading Model?"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ModelStorageException) {
-                    error = "Unable to access the saved model (HTTP ${e.status})."
-                } catch (_: Exception) {
-                    error = "Unable to load the saved 3D model."
+                    Log.w(TIMING_TAG, "Model storage request failed with HTTP ${e.status}")
+                    error = "Couldn?t open the model. Tap Retry or sign in again."
+                } catch (e: Exception) {
+                    Log.w(TIMING_TAG, "Could not load saved model", e)
+                    error = "Couldn?t load the model. Check your connection and tap Retry."
                 }
             }
             val modelView = mesh?.let { body ->
                 remember(context, background, body) {
                     PatientModelView(context, background, body) { initMs, frameMs ->
                         if (initMs == null || frameMs == null) {
-                            error = "Unable to render the 3D model."
+                            Log.w(TIMING_TAG, "Renderer failed before the first frame")
+                            error = "Couldn?t display the model. Tap Retry."
                         } else if (stage.isNotEmpty()) {
                             Log.i(TIMING_TAG, "source=${if (downloaded) "download" else "cache"} " +
                                 "download=${downloadMs}ms prepare=${parseMs}ms glInit=${initMs}ms " +

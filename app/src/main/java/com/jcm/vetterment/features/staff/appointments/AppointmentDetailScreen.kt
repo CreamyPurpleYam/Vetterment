@@ -19,6 +19,8 @@ import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.navigation.CaseRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
+import com.jcm.vetterment.supabase.ActiveMedicalCaseException
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
 
@@ -112,16 +114,27 @@ fun AppointmentDetailScreen(
                 }
                 "OPEN_CASE" -> {
                     val linkedCase = GetAppointmentData.getLinkedCase(appointmentId)
+                        ?: if (appointment?.status == "CHECKED_IN" &&
+                            appointment?.appointment_type in listOf("CONFINEMENT", "SURGERY")) {
+                            GetAppointmentData.startTreatment(appointmentId)
+                        } else null
                     if (linkedCase?.id != null) {
+                        appointment = appointment?.copy(linked_case_id = linkedCase.id)
                         navController.navigate(CaseRoutes.caseDetails(linkedCase.id))
                     } else {
                         actionError = "No case linked to this appointment."
                     }
                 }
             }
+        } catch (e: ActiveMedicalCaseException) {
+            val detail = e.cases.joinToString { "${it.case_type} (${it.medicalCaseStatusLabel()})" }
+            actionError = "This patient already has an active medical case." +
+                (if (detail.isEmpty()) "" else " $detail.") +
+                " Open the patient profile to review it."
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             e.printStackTrace()
-            actionError = e.message ?: "An unexpected error occurred."
+            actionError = "The appointment could not be updated. Check its status before trying again."
         } finally {
             isActioning = false
             pendingAction = ""
@@ -320,7 +333,7 @@ private fun AppointmentDetailBody(
                     .replaceFirstChar { it.uppercase() }
             )
             AppointmentDetailRow("Date", appointment.appointment_date)
-            AppointmentDetailRow("Time", appointment.appointment_time.take(5))
+            appointment.scheduledTime?.let { AppointmentDetailRow("Time", it) }
             appointment.reason?.takeIf { it.isNotBlank() }?.let {
                 AppointmentDetailRow("Reason", it)
             }
@@ -344,6 +357,8 @@ private fun AppointmentDetailBody(
         AppointmentSection(title = "Actions") {
             AppointmentActions(
                 status = appointment.status,
+                canCreateCase = appointment.linked_case_id == null &&
+                    appointment.appointment_type in listOf("CONFINEMENT", "SURGERY"),
                 isActioning = isActioning,
                 onConfirmClick = onConfirmClick,
                 onCancelClick = onCancelClick,
@@ -360,6 +375,7 @@ private fun AppointmentDetailBody(
 @Composable
 private fun AppointmentActions(
     status: String,
+    canCreateCase: Boolean,
     isActioning: Boolean,
     onConfirmClick: () -> Unit,
     onCancelClick: () -> Unit,
@@ -409,7 +425,10 @@ private fun AppointmentActions(
                     onClick = onOpenCaseClick,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !isActioning
-                ) { ActionButtonContent("Open Case", isActioning) }
+                ) {
+                    val label = if (canCreateCase) "Create Medical Case" else "Open Case"
+                    ActionButtonContent(label, isActioning)
+                }
             }
             "RESCHEDULED" -> {
                 // Patient may still arrive on the new date — same options as CONFIRMED

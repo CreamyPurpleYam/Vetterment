@@ -522,7 +522,7 @@ private fun DashboardAppointmentCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "${appointment.appointment_date} at ${appointment.appointment_time.take(5)}",
+                    text = appointment.visitDateLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

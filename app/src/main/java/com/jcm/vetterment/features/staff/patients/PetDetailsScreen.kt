@@ -1,6 +1,8 @@
 package com.jcm.vetterment.features.staff.patients
 
 import com.jcm.vetterment.features.staff.cases.PatientModelPreview
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -296,16 +298,28 @@ private fun PetDetailsBody(
 
         HorizontalDivider()
         DetailSection(title = "Medical Records") {
+            val activeCases = cases.filter { it.id != null && it.isActiveMedicalCase() }
             onCreateMedicalCase?.let { action ->
-                Button(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("Create Medical Case") }
+                if (activeCases.isEmpty()) {
+                    Button(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("Create Medical Case") }
+                } else {
+                    if (activeCases.size > 1) {
+                        Text("Multiple active cases are on record. Review the cases below.",
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                    activeCases.forEach { record ->
+                        Text("${record.case_type} · ${record.medicalCaseStatusLabel()}")
+                        Button(onClick = { onCaseClick(record) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("View Active Medical Case")
+                        }
+                    }
+                }
             }
 
             Text("Current Treatment", style = MaterialTheme.typography.titleMedium)
             val currentCases = cases.filter { record ->
                 record.id != null && record.current_status != "CANCELLED" &&
-                    (record.id in prescriptionCases ||
-                        record.current_status !in setOf("COMPLETED", "DISCHARGED") ||
-                        record.current_status == "DISCHARGED" && record.actual_discharge_date.isNullOrBlank())
+                    (record.id in prescriptionCases || record.isActiveMedicalCase())
             }
             if (currentCases.isEmpty()) {
                 ListStatus(loadingPrescriptions, prescriptionError, true, "No current treatment recorded.")

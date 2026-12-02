@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.jcm.vetterment.features.components.DatePickerField
-import com.jcm.vetterment.features.components.TimePickerField
+import com.jcm.vetterment.features.components.SubmissionProgress
 import com.jcm.vetterment.features.data_models.Appointment
 import com.jcm.vetterment.features.data_models.ClinicHours
 import com.jcm.vetterment.features.data_models.Pet
@@ -25,8 +25,8 @@ import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.GetScheduleData
-import java.time.LocalDate
-import java.time.LocalTime
+import com.jcm.vetterment.supabase.earliestBookingDate
+import com.jcm.vetterment.supabase.validateBookingDate
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
@@ -41,10 +41,9 @@ fun BookAppointmentScreen(navController: NavController) {
     var successMessage by remember { mutableStateOf("") }
     val coroutineScope = rememberCoroutineScope()
 
-    // Form state - only Consultation type allowed
     var selectedPet by remember { mutableStateOf<Pet?>(null) }
     var date by remember { mutableStateOf("") }
-    var time by remember { mutableStateOf("") }
+    var appointmentType by remember { mutableStateOf(GetAppointmentData.APPOINTMENT_TYPES.first()) }
     var reason by remember { mutableStateOf("") }
 
     // On-duty roster for the chosen day (informational only)
@@ -93,14 +92,14 @@ fun BookAppointmentScreen(navController: NavController) {
         successMessage = successMessage,
         selectedPet = selectedPet,
         date = date,
-        time = time,
+        appointmentType = appointmentType,
         reason = reason,
         onDuty = onDuty,
         isLoadingDuty = isLoadingDuty,
         onDutyError = onDutyError,
         onPetSelect = { selectedPet = it },
         onDateChange = { date = it },
-        onTimeChange = { time = it },
+        onTypeChange = { appointmentType = it },
         onReasonChange = { reason = it },
         onBackClick = { if (!isSubmitting) navController.popBackStack() },
         onSubmit = {
@@ -114,21 +113,11 @@ fun BookAppointmentScreen(navController: NavController) {
                 errorMessage = "Please select a date."
                 return@BookAppointmentContent
             }
-            if (time.isBlank()) {
-                errorMessage = "Please select a preferred time."
-                return@BookAppointmentContent
-            }
             val dateError = validateBookingDate(date.trim())
             if (dateError != null) {
                 errorMessage = dateError
                 return@BookAppointmentContent
             }
-            val timeError = validateBookingTime(date.trim(), time.trim())
-            if (timeError != null) {
-                errorMessage = timeError
-                return@BookAppointmentContent
-            }
-
             isSubmitting = true
             errorMessage = ""
             coroutineScope.launch {
@@ -136,20 +125,24 @@ fun BookAppointmentScreen(navController: NavController) {
                     val appt = Appointment(
                         pet_id = pet.id,
                         owner_id = ownerId,
-                        appointment_type = "CONSULTATION",
+                        appointment_type = appointmentType,
                         appointment_date = date.trim(),
-                        appointment_time = "${time.trim()}:00",
+                        appointment_time = Appointment.DATE_ONLY_TIME,
+                        status = "CONFIRMED",
                         reason = reason.trim().takeIf { it.isNotBlank() }
                     )
                     val result = GetAppointmentData.createAppointment(appt)
                     if (result != null) {
-                        successMessage = "Consultation request submitted. The clinic will review it shortly."
+                        successMessage = "Appointment booked. The doctor?s fee is payable at the clinic."
                     } else {
-                        errorMessage = "Failed to submit request. Please check your inputs."
+                        errorMessage = "Couldn?t book the appointment. Check your details and try again."
                     }
+                } catch (_: IllegalArgumentException) {
+                    errorMessage = "Choose tomorrow or a later date."
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     e.printStackTrace()
-                    errorMessage = "Something went wrong. Please try again."
+                    errorMessage = "Couldn?t book the appointment. Try again."
                 } finally {
                     isSubmitting = false
                 }
@@ -160,7 +153,7 @@ fun BookAppointmentScreen(navController: NavController) {
 
 // ─── UI layer ─────────────────────────────────────────────────────────────────
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookAppointmentContent(
     pets: List<Pet>,
@@ -170,14 +163,14 @@ fun BookAppointmentContent(
     successMessage: String,
     selectedPet: Pet?,
     date: String,
-    time: String,
+    appointmentType: String,
     reason: String,
     onDuty: List<Pair<Profile, VetSchedule>>,
     isLoadingDuty: Boolean,
     onDutyError: Boolean,
     onPetSelect: (Pet) -> Unit,
     onDateChange: (String) -> Unit,
-    onTimeChange: (String) -> Unit,
+    onTypeChange: (String) -> Unit,
     onReasonChange: (String) -> Unit,
     onBackClick: () -> Unit,
     onSubmit: () -> Unit
@@ -187,7 +180,7 @@ fun BookAppointmentContent(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Book Consultation") },
+                title = { Text("Book Appointment") },
                 navigationIcon = {
                     IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
@@ -281,17 +274,13 @@ fun BookAppointmentContent(
 
             // ── Appointment Type (Fixed: Consultation) ────────────────────
             Text("Appointment Type", style = MaterialTheme.typography.labelLarge)
-            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Consultation", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Check-up",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GetAppointmentData.APPOINTMENT_TYPES.forEach { type ->
+                    FilterChip(
+                        selected = appointmentType == type,
+                        onClick = { onTypeChange(type) },
+                        enabled = !isSubmitting,
+                        label = { Text(type.lowercase().replaceFirstChar { it.uppercase() }) }
                     )
                 }
             }
@@ -310,7 +299,8 @@ fun BookAppointmentContent(
                 ) {
                     Column {
                         Text("Doctor's Fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("₱400", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("₱${GetAppointmentData.doctorFee(appointmentType)}",
+                            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                     Text(
                         "Payable at clinic",
@@ -321,27 +311,22 @@ fun BookAppointmentContent(
             }
 
             // ── Date and time ─────────────────────────────────────────────
-            Text("Preferred Schedule", style = MaterialTheme.typography.labelLarge)
+            Text("Visit Date", style = MaterialTheme.typography.labelLarge)
 
             DatePickerField(
                 value = date,
                 label = "Visit Date",
-                errorMessage = validateBookingDate(date) ?: "",
-                onValueChange = onDateChange
+                errorMessage = date.takeIf { it.isNotBlank() }?.let(::validateBookingDate).orEmpty(),
+                onValueChange = onDateChange,
+                enabled = !isSubmitting,
+                minimumDate = ::earliestBookingDate
             )
 
-            TimePickerField(
-                value = time,
-                label = "Preferred Time (not guaranteed)",
-                errorMessage = validateBookingTime(date, time) ?: "",
-                onValueChange = onTimeChange
-            )
 
             // ── Veterinarians on duty (informational) ─────────────────────
             if (date.isNotBlank()) {
                 OnDutyCard(
                     date = date,
-                    time = time,
                     onDuty = onDuty,
                     isLoading = isLoadingDuty,
                     isError = onDutyError
@@ -351,31 +336,14 @@ fun BookAppointmentContent(
             // ── Booking Policy Notice ─────────────────────────────────────
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                )
+                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text("⚠ ", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Booking Policy",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                            Text(
-                                "Consultation appointments are for planning your visit and do not guarantee a specific consultation time or queue priority. Clinic hours are ${ClinicHours.hoursLabel()} daily and the clinic follows a first-come-first-served policy. For emergencies, visit or contact the clinic directly instead of waiting for an app appointment.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
-                            )
-                        }
-                    }
-                }
+                Text(
+                    "Appointments are date-based and do not guarantee a specific consultation time or queue priority. Patients are accommodated on a first-come, first-served basis.",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             // ── Reason ────────────────────────────────────────────────────
@@ -397,17 +365,7 @@ fun BookAppointmentContent(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !isSubmitting
             ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Submit Request")
-                } else {
-                    Text("Submit Request")
-                }
+                if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book Appointment")
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -420,7 +378,6 @@ fun BookAppointmentContent(
 @Composable
 private fun OnDutyCard(
     date: String,
-    time: String,
     onDuty: List<Pair<Profile, VetSchedule>>,
     isLoading: Boolean,
     isError: Boolean
@@ -434,18 +391,6 @@ private fun OnDutyCard(
                 text = "Veterinarians on Duty — $date",
                 style = MaterialTheme.typography.labelLarge
             )
-            if (time.isNotBlank()) {
-                Text(
-                    text = "Showing veterinarians whose shift covers your preferred time of $time.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            val visible =
-                if (time.isBlank()) onDuty
-                else onDuty.filter { (_, schedule) -> schedule.coversTime(time) }
-
             when {
                 isLoading -> {
                     Row(
@@ -465,23 +410,20 @@ private fun OnDutyCard(
                 }
                 isError -> {
                     Text(
-                        text = "Could not load the duty roster. Your booking request can still be submitted.",
+                        text = "Couldn?t load the duty roster. You can still book an appointment.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                visible.isEmpty() -> {
+                onDuty.isEmpty() -> {
                     Text(
-                        text = if (time.isNotBlank())
-                            "No veterinarian on the roster covers $time. You can still submit your request — the attending veterinarian is assigned at the clinic."
-                        else
-                            "No vet schedule has been posted for this day yet.",
+                        text = "No vet schedule has been posted for this day yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 else -> {
-                    visible.forEach { (profile, schedule) ->
+                    onDuty.forEach { (profile, schedule) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -523,34 +465,3 @@ private fun OnDutyCard(
         }
     }
 }
-
-/** Booking-date rules shared by the live field error and the submit guard. */
-private fun validateBookingDate(date: String): String? = when {
-    date.isBlank() -> null
-    runCatching { LocalDate.parse(date) }.getOrNull() == null -> "Please pick a valid date."
-    LocalDate.parse(date).isBefore(LocalDate.now()) -> "Visit date cannot be in the past."
-    else -> null
-}
-
-/**
- * Booking-time rules shared by the live field error and the submit guard:
- * office hours, plus "not already passed" when the visit date is today.
- */
-private fun validateBookingTime(date: String, time: String): String? {
-    if (time.isBlank()) return null
-    val t = runCatching { LocalTime.parse(time) }.getOrNull() ?: return "Please pick a valid time."
-    val open = LocalTime.of(ClinicHours.OPEN_HOUR, 0)
-    val close = LocalTime.of(ClinicHours.CLOSE_HOUR, 0)
-    val today = runCatching { LocalDate.parse(date) }.getOrNull() == LocalDate.now()
-
-    if (t.isBefore(open) || t.isAfter(close)) {
-        return if (today && LocalTime.now() >= close)
-            "Clinic hours are over for today. Please choose another date."
-        else
-            "Clinic hours are ${ClinicHours.hoursLabel()} daily. Please pick a time within office hours."
-    }
-    if (today && !t.isAfter(LocalTime.now()))
-        return "That time has already passed today. Please pick a later time."
-    return null
-}
-

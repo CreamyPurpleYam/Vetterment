@@ -241,7 +241,7 @@ fun PetOwnerAppointmentsContent(
                         )
 
                         Button(onClick = onBookClick) {
-                            Text("Book Consultation")
+                            Text("Book Appointment")
                         }
 
                     }
@@ -401,11 +401,7 @@ fun OwnerAppointmentCard(appointment: Appointment, onClick: () -> Unit) {
 
                 Text(
 
-                    text = "${appointment.appointment_date} at ${
-
-                        appointment.appointment_time.take(5)
-
-                    }",
+                    text = appointment.visitDateLabel,
 
                     style = MaterialTheme.typography.bodySmall,
 

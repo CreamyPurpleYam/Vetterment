@@ -175,13 +175,13 @@ fun RegisterPetScreen(
                     }
                 }
             } else {
-                val error = result.exceptionOrNull()
-                submitError = "Failed to register patient: ${error?.message ?: "Unknown error"}"
+                result.exceptionOrNull()?.printStackTrace()
+                submitError = "Couldn?t register the patient. Check the details and try again."
             }
 
         } catch (e: Exception) {
             e.printStackTrace()
-            submitError = e.message ?: "An unexpected error occurred."
+            submitError = "Couldn?t register the patient. Check the details and try again."
         } finally {
             isSubmitting = false
         }

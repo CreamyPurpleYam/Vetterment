@@ -104,9 +104,7 @@ fun AppointmentCard(appointment: Appointment, petName: String? = null, ownerName
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "${appointment.appointment_date} at ${
-                        appointment.appointment_time.take(5)
-                    }",
+                    text = appointment.visitDateLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

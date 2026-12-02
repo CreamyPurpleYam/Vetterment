@@ -5,6 +5,15 @@ import com.jcm.vetterment.features.data_models.Case
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
+import java.time.LocalDate
+
+internal fun earliestBookingDate(): LocalDate = LocalDate.parse(clinicDate()).plusDays(1)
+
+internal fun validateBookingDate(date: String): String? {
+    val visitDate = runCatching { LocalDate.parse(date.trim()) }.getOrNull()
+        ?: return "Choose a valid visit date."
+    return if (visitDate < earliestBookingDate()) "Choose tomorrow or a later date." else null
+}
 
 object GetAppointmentData {
     /** The three appointment options available to pet owners. */
@@ -23,8 +32,7 @@ object GetAppointmentData {
     ): Appointment? {
         if (appointment.pet_id.isBlank()) return null
         if (appointment.owner_id.isBlank()) return null
-        if (appointment.appointment_date.isBlank()) return null
-        if (appointment.appointment_time.isBlank()) return null
+        require(validateBookingDate(appointment.appointment_date) == null) { "Choose tomorrow or a later date." }
 
         val normalizedType = appointment.appointment_type.trim().uppercase()
         if (normalizedType !in APPOINTMENT_TYPES) return null

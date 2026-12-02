@@ -45,6 +45,11 @@ internal object CaseVisualizationData {
             order("created_at", Order.DESCENDING)
         }.decodeList<PetBodyModel>()
 
+    suspend fun model(id: String): PetBodyModel =
+        SupabaseClient.client.from("pet_body_models").select {
+            filter { eq("id", id) }
+        }.decodeSingle<PetBodyModel>()
+
     suspend fun attach(caseId: String, model: PetBodyModel) {
         val savedId = SupabaseClient.client.postgrest.rpc(
             "save_case_visualization",

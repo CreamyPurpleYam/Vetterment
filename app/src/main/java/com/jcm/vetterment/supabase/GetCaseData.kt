@@ -6,8 +6,23 @@ import com.jcm.vetterment.features.staff.cases.CaseStages
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.CancellationException
+
+internal fun Case.isActiveMedicalCase(): Boolean =
+    current_status !in setOf("COMPLETED", "CANCELLED") &&
+        (current_status != "DISCHARGED" || actual_discharge_date.isNullOrBlank())
+
+internal fun Case.medicalCaseStatusLabel(): String =
+    if (current_status == "DISCHARGED" && !actual_discharge_date.isNullOrBlank()) "Discharged"
+    else CaseStages.displayName(current_status)
+
+internal class ActiveMedicalCaseException(val cases: List<Case>) : IllegalStateException(
+    "This patient already has an active medical case."
+)
 
 object GetCaseData {
+    suspend fun getActiveCasesForPet(petId: String): List<Case> =
+        getCasesForPet(petId, reportFailure = true).filter { it.isActiveMedicalCase() }
     // ─── Create ─────────────────────────────────────────────────────────────
 
     suspend fun createCase(
@@ -36,6 +51,12 @@ object GetCaseData {
         )
 
         return try {
+            val active = getActiveCasesForPet(petId)
+            if (active.isNotEmpty()) {
+                active.firstOrNull { (requestId != null && it.id == requestId || appointmentId != null) &&
+                    it.case_type == normalizedType && it.appointment_id == appointmentId }?.let { return it }
+                throw ActiveMedicalCaseException(active)
+            }
             val created = SupabaseClient.client
                 .from("cases")
                 .insert(newCase) { select() }
@@ -59,11 +80,24 @@ object GetCaseData {
             created
 
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            e.printStackTrace()
-            requestId?.let { getCaseById(it) }?.takeIf {
+            if (e is CancellationException || e is ActiveMedicalCaseException) throw e
+            val recovered = requestId?.let { getCaseById(it) }?.takeIf {
                 it.pet_id == petId && it.case_type == normalizedType && it.appointment_id == appointmentId
             }
+            if (recovered != null) return recovered
+            val active = try {
+                getActiveCasesForPet(petId)
+            } catch (lookupError: Exception) {
+                if (lookupError is CancellationException) throw lookupError
+                emptyList()
+            }
+            active.firstOrNull { appointmentId != null && it.appointment_id == appointmentId &&
+                it.case_type == normalizedType }?.let { return it }
+            if (active.isNotEmpty() || e.message.orEmpty().contains("Patient already has an active medical case", ignoreCase = true)) {
+                throw ActiveMedicalCaseException(active)
+            }
+            e.printStackTrace()
+            null
         }
     }
 

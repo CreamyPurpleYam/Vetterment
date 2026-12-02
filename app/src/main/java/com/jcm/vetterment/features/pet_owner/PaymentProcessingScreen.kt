@@ -45,17 +45,18 @@ fun PaymentProcessingScreen(
                 if (captureResult.isSuccess) {
                     val capture = captureResult.getOrNull()
                     if (capture?.captured == true) {
-                        message = "Payment captured. An appointment was not created by this flow."
+                        message = "Payment confirmed. Check your appointments to see whether the booking was saved."
                         paymentCaptured = true
                     } else {
-                        message = "Unable to confirm capture. Check your PayPal activity before retrying."
+                        message = "Couldn?t confirm your payment. Check your payment activity before trying again."
                     }
                 } else {
-                    val error = captureResult.exceptionOrNull()?.message ?: "Unknown error"
-                    message = "Payment failed: $error"
+                    captureResult.exceptionOrNull()?.printStackTrace()
+                    message = "Couldn?t confirm your payment. Check your payment activity before trying again."
                 }
             } catch (e: Exception) {
-                message = "Error processing payment: ${e.message}"
+                e.printStackTrace()
+                message = "Couldn?t confirm your payment. Check your payment activity before trying again."
             } finally {
                 isProcessing = false
             }
@@ -71,7 +72,7 @@ fun PaymentProcessingScreen(
             capturePayment()
         } else {
             isProcessing = false
-            message = "Invalid payment return. No order ID provided."
+            message = "Couldn?t confirm your payment. Check your payment activity before trying again."
         }
     }
 

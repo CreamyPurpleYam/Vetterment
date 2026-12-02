@@ -18,8 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.jcm.vetterment.features.data_models.PatientListItem
+import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.navigation.CaseRoutes
 import com.jcm.vetterment.supabase.GetCaseData
+import com.jcm.vetterment.supabase.ActiveMedicalCaseException
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import kotlinx.coroutines.delay
 
@@ -187,6 +190,7 @@ fun SelectCaseTypeScreen(
     var showConfirm by rememberSaveable { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    var activeCases by remember(petId) { mutableStateOf<List<Case>>(emptyList()) }
 
     BackHandler(enabled = isSubmitting) {}
     SelectCaseTypeContent(
@@ -196,8 +200,19 @@ fun SelectCaseTypeScreen(
         onTypeSelect = { if (submittedType == null) selectedType = it },
         typeLocked = submittedType != null,
         onBackClick = { if (!isSubmitting) navController.popBackStack() },
-        onCreateClick = { if (!isSubmitting && selectedType.isNotBlank()) showConfirm = true }
+        onCreateClick = { if (!isSubmitting && activeCases.isEmpty() && selectedType.isNotBlank()) showConfirm = true },
+        activeCases = activeCases,
+        onActiveCaseClick = { case -> case.id?.let { navController.navigate(CaseRoutes.caseDetails(it)) } }
     )
+
+    LaunchedEffect(petId) {
+        try {
+            activeCases = GetCaseData.getActiveCasesForPet(petId)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.printStackTrace()
+        }
+    }
 
     if (showConfirm) {
         AlertDialog(
@@ -241,6 +256,9 @@ fun SelectCaseTypeScreen(
             } else {
                 errorMessage = "Could not confirm creation. Retry here to check the same case."
             }
+        } catch (e: ActiveMedicalCaseException) {
+            activeCases = e.cases
+            errorMessage = "This patient already has an active medical case. Open the patient profile to review it."
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             errorMessage = "Could not confirm creation. Retry here to check the same case."
@@ -259,7 +277,9 @@ fun SelectCaseTypeContent(
     onTypeSelect: (String) -> Unit,
     typeLocked: Boolean = false,
     onBackClick: () -> Unit,
-    onCreateClick: () -> Unit
+    onCreateClick: () -> Unit,
+    activeCases: List<Case> = emptyList(),
+    onActiveCaseClick: (Case) -> Unit = {}
 ) {
     val caseTypes = CaseStages.CREATABLE_CASE_TYPES
 
@@ -283,6 +303,14 @@ fun SelectCaseTypeContent(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (activeCases.isNotEmpty()) {
+                Text("This patient already has an active medical case.", style = MaterialTheme.typography.titleMedium)
+                activeCases.forEach { record ->
+                    Text("${record.case_type} · ${record.medicalCaseStatusLabel()}")
+                    Button(onClick = { onActiveCaseClick(record) }) { Text("View Active Medical Case") }
+                }
+                return@Column
+            }
             Text(
                 text = "Select the walk-in visit type",
                 style = MaterialTheme.typography.titleMedium

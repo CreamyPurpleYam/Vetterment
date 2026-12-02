@@ -234,7 +234,7 @@ private fun PetOwnerAppointmentDetailBody(
             color = MaterialTheme.colorScheme.primary
         )
         OwnerDetailRow("Date", appointment.appointment_date)
-        OwnerDetailRow("Time", appointment.appointment_time.take(5))
+        appointment.scheduledTime?.let { OwnerDetailRow("Time", it) }
         appointment.reason?.takeIf { it.isNotBlank() }?.let {
             OwnerDetailRow("Reason", it)
         }
@@ -273,9 +273,9 @@ private fun PetOwnerAppointmentDetailBody(
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = when (appointment.status) {
-                        "PENDING"     -> "Your request is awaiting clinic review."
+                        "PENDING"     -> "Your appointment is pending."
                         "CONFIRMED"   -> "Your appointment is confirmed."
-                        "RESCHEDULED" -> "Your appointment has been rescheduled. Please review the updated date and time."
+                        "RESCHEDULED" -> "Your appointment has been rescheduled. Please review the updated appointment details."
                         "CHECKED_IN"  -> "You have checked in. Please wait to be called."
                         else          -> ""
                     },

@@ -8,10 +8,14 @@
 ## 3D patient visualization
 
 - [x] Add optional case-based GLB viewing, import, and reuse. Apply private Storage and verify hosted upload, download, case version history, and owner access with synthetic records. Blender conversion and the Android build passed.
-- [ ] Test the Android case import and owner view on-device. The laptop script prepares one neutral standing image with Bria and U2Net. Run one supervised Bria and Tripo Studio job when ready. Studio automation needs a separate OAuth connection. The bundled Android viewer now loads saved models dynamically, and an existing GLB is available for a no-credit import.
+- [x] Implement the four-step Android generation and review flow, laptop worker, and private hosted preview and model registration. Verify the worker's unattended Studio listing, the hosted role and case-link guards, background removal from a saved Bria image, and Blender preview and storage-retry handling with the existing cat model.
+- [x] Verify unattended Studio listing, asset lookup, and download through the local Codex MCP RPC without a model turn. Convert the downloaded Studio FBX to the Android-compatible GLB with Blender.
+- [ ] Test camera, gallery, resume, review, case application, and owner viewing on-device. Verify one full Bria and Studio run after credit use is approved. The existing model is available for no-credit viewing or debug import.
 - [ ] Add case-specific findings and highlights in the later visualization phase.
 
 ## Phase 1 audit findings
+
+- [x] Block new duplicate active cases in Android and with the hosted case guard. Four patients already had two active cases each. Review those records manually. The rollout preserved all existing records and links.
 
 - [x] Trace employee creation and login against Android and hosted Supabase. Eight employee Auth accounts lack email identities and have never signed in. The deployed identity helper writes to a generated column, which causes fresh provisioning to roll back. The exact historical password sign-in error remains unverified.
 - [x] Compare deployment with local SQL. The hosted migration ledger is empty, but the live staff RPC and helper contain the second November 26 fix. Hosted policies include legacy rules absent from local SQL. Use the live definitions and grants as the rollout baseline.

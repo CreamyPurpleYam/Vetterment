@@ -42,10 +42,10 @@ internal fun PatientModelPreview(petId: String) {
 }
 
 @Composable
-internal fun SavedModelPreview(model: PetBodyModel, thumbnailRevision: Int = 0) {
+internal fun SavedModelPreview(model: PetBodyModel, thumbnailRevision: Int = 0, buttonLabel: String = "View 3D Model") {
     SavedModelThumbnail(model, thumbnailRevision)
     var open by remember(model.id) { mutableStateOf(false) }
-    OutlinedButton(onClick = { open = true }) { Text("View 3D Model") }
+    OutlinedButton(onClick = { open = true }) { Text(buttonLabel) }
     if (open) PatientModelViewer(model, onDismiss = { open = false })
 }
 

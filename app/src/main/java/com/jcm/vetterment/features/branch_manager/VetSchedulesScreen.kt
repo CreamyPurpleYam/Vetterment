@@ -95,7 +95,8 @@ fun VetSchedulesScreen(navController: NavController) {
                 editingSchedule = null
                 refresh()
             } else {
-                saveError = result.exceptionOrNull()?.message ?: "Failed to save schedule."
+                result.exceptionOrNull()?.printStackTrace()
+                saveError = "Couldn?t save the schedule. Check the dates and times and try again."
             }
             isSaving = false
         }

@@ -19,7 +19,8 @@ fun DatePickerField(
     onValueChange: (String) -> Unit,
     allowPastDates: Boolean = false,
     allowFutureDates: Boolean = true,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    minimumDate: (() -> LocalDate)? = null
 ) {
     var showDatePicker by remember { mutableStateOf(false) }
 
@@ -51,15 +52,18 @@ fun DatePickerField(
 
     if (showDatePicker && enabled) {
         val today = LocalDate.now()
+        val minimum = minimumDate?.invoke()
         val initialDate = runCatching { LocalDate.parse(value) }.getOrNull()
+            ?.takeIf { minimum == null || it >= minimum }
+        val earliestDate = minimum ?: today.takeUnless { allowPastDates }
         val datePickerState = rememberDatePickerState(
             initialSelectedDateMillis = initialDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
-            initialDisplayedMonthMillis = (initialDate ?: today).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-            selectableDates = remember(today, allowPastDates, allowFutureDates) {
+            initialDisplayedMonthMillis = (initialDate ?: minimum ?: today).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = remember(today, earliestDate, allowFutureDates) {
                 object : SelectableDates {
                     override fun isSelectableDate(utcTimeMillis: Long): Boolean {
                         val date = Instant.ofEpochMilli(utcTimeMillis).atOffset(ZoneOffset.UTC).toLocalDate()
-                        return (allowPastDates || date >= today) && (allowFutureDates || date <= today)
+                        return (earliestDate == null || date >= earliestDate) && (allowFutureDates || date <= today)
                     }
                 }
             }

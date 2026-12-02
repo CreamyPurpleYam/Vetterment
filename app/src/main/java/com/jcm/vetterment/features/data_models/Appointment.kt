@@ -18,4 +18,15 @@ data class Appointment(
     val linked_case_id: String? = null,
     val created_at: String? = null,
     val updated_at: String? = null
-)
+) {
+    val scheduledTime: String?
+        get() = appointment_time.take(5).takeUnless { it == DATE_ONLY_TIME.take(5) || it.isBlank() }
+
+    val visitDateLabel: String
+        get() = scheduledTime?.let { "$appointment_date at $it" } ?: appointment_date
+
+    companion object {
+        // The existing appointments table requires a time value for every row.
+        const val DATE_ONLY_TIME = "00:00:00"
+    }
+}

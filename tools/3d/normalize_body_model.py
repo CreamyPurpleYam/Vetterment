@@ -40,7 +40,10 @@ def render_thumbnail(body, output):
     corners = [body.matrix_world @ Vector(corner) for corner in body.bound_box]
     center = sum(corners, Vector()) / len(corners)
     radius = max((corner - center).length for corner in corners)
-    bpy.ops.object.camera_add(location=center + Vector((2.8, 3.5, 1.7)).normalized() * radius * 4)
+    # Frame the side of a standing quadruped along its shorter horizontal axis.
+    extent = [max(c[i] for c in corners) - min(c[i] for c in corners) for i in range(2)]
+    direction = Vector((1, 0, 0) if extent[0] < extent[1] else (0, -1, 0))
+    bpy.ops.object.camera_add(location=center + direction * radius * 4)
     camera = bpy.context.object
     camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
     camera.data.type = "ORTHO"
@@ -65,11 +68,14 @@ def render_thumbnail(body, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--thumbnail", type=Path)
+    parser.add_argument("--preview-only", action="store_true")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    if args.output.suffix.lower() != ".glb" or args.output.exists():
+    if not args.preview_only and (not args.output or args.output.suffix.lower() != ".glb" or args.output.exists()):
         parser.error("Choose a new GLB output path.")
+    if args.preview_only and not args.thumbnail:
+        parser.error("Provide a PNG thumbnail path.")
     if args.thumbnail and (args.thumbnail.suffix.lower() != ".png" or args.thumbnail.exists()):
         parser.error("Choose a new PNG thumbnail path.")
 
@@ -95,6 +101,9 @@ def main():
         bpy.ops.object.join()
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     body = bpy.context.view_layer.objects.active
+    if args.preview_only:
+        render_thumbnail(body, args.thumbnail)
+        return
     # One material-free primitive keeps the export compatible with the tested viewer.
     body.data.materials.clear()
     body.vertex_groups.clear()
