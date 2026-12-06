@@ -1,30 +1,38 @@
 package com.jcm.vetterment.features.pet_owner
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.jcm.vetterment.features.data_models.Medication
+import com.jcm.vetterment.features.components.OwnerPrescriptionsSection
 import com.jcm.vetterment.features.data_models.Pet
-import com.jcm.vetterment.supabase.GetCaseData
-import com.jcm.vetterment.supabase.GetMedicationData
+import com.jcm.vetterment.features.data_models.Prescription
+import com.jcm.vetterment.reminders.PrescriptionReminders
 import com.jcm.vetterment.supabase.GetPetData
+import com.jcm.vetterment.supabase.GetPrescriptionData
+import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
+
+// Pet owner: every pet's prescriptions in one place (route PetOwnerRoutes.Medications).
+// Prescriptions are the single source for medicines; see GetPrescriptionData.
 
 // ── Screen (logic layer) ──────────────────────────────────────────────────────
 
 @Composable
 fun PetOwnerMedicationsScreen(navController: NavController) {
-    // List of (medication, pet) pairs, grouped for display
-    var medicationsByPet by remember { mutableStateOf<Map<Pet?, List<Medication>>>(emptyMap()) }
+    var pets by remember { mutableStateOf<List<Pet>>(emptyList()) }
+    var prescriptions by remember { mutableStateOf<List<Prescription>>(emptyList()) }
+    var vetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     LaunchedEffect(Unit) {
         isLoading = true
@@ -35,26 +43,19 @@ fun PetOwnerMedicationsScreen(navController: NavController) {
                 errorMessage = "Not signed in."
                 return@LaunchedEffect
             }
-
-            // 1. Fetch all pets belonging to the owner
-            val pets = GetPetData.getPetsForOwner(currentUser.id)
-
-            // 2. For each pet, fetch active cases, then medications per case
-            val result = mutableMapOf<Pet?, MutableList<Medication>>()
-            pets.forEach { pet ->
-                val cases = GetCaseData.getCasesForPet(pet.id ?: return@forEach)
-                cases.forEach { case ->
-                    val meds = GetMedicationData.getMedicationsForCase(case.id ?: return@forEach)
-                    val activeMeds = meds.filter { it.is_active }
-                    if (activeMeds.isNotEmpty()) {
-                        result.getOrPut(pet) { mutableListOf() }.addAll(activeMeds)
-                    }
-                }
-            }
-            medicationsByPet = result
+            val ownedPets = GetPetData.getPetsForOwner(currentUser.id)
+            val petIds = ownedPets.mapNotNull { it.id }
+            val loaded = GetPrescriptionData.getPrescriptionsForPets(petIds, reportFailure = true)
+            PrescriptionReminders.sync(context, petIds, loaded, ownedPets.mapNotNull { p -> p.id?.let { it to p.name } }.toMap())
+            pets = ownedPets
+            prescriptions = loaded
+            vetNames = GetProfileData.getProfilesByIds(loaded.mapNotNull { it.prescribed_by }.distinct())
+                .mapValues { it.value.full_name }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
-            errorMessage = "Failed to load medications."
+            errorMessage = "Failed to load prescriptions."
         } finally {
             isLoading = false
         }
@@ -62,7 +63,9 @@ fun PetOwnerMedicationsScreen(navController: NavController) {
 
     PetOwnerMedicationsContent(
         navController = navController,
-        medicationsByPet = medicationsByPet,
+        pets = pets,
+        prescriptions = prescriptions,
+        vetNames = vetNames,
         isLoading = isLoading,
         errorMessage = errorMessage
     )
@@ -74,16 +77,14 @@ fun PetOwnerMedicationsScreen(navController: NavController) {
 @Composable
 private fun PetOwnerMedicationsContent(
     navController: NavController,
-    medicationsByPet: Map<Pet?, List<Medication>>,
+    pets: List<Pet>,
+    prescriptions: List<Prescription>,
+    vetNames: Map<String, String>,
     isLoading: Boolean,
     errorMessage: String?
 ) {
     PetOwnerScaffold(navController = navController) { paddingValues ->
-        Scaffold(
-            topBar = {
-                TopAppBar(title = { Text("Medications") })
-            }
-        ) { innerPadding ->
+        Scaffold(topBar = { TopAppBar(title = { Text("Prescriptions") }) }) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -91,106 +92,35 @@ private fun PetOwnerMedicationsContent(
                     .padding(innerPadding)
             ) {
                 when {
-                    isLoading -> {
-                        CircularProgressIndicator(modifier = Modifier.align(androidx.compose.ui.Alignment.Center))
-                    }
-
-                    errorMessage != null -> {
-                        Text(
-                            text = errorMessage,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .align(androidx.compose.ui.Alignment.Center)
-                                .padding(16.dp)
-                        )
-                    }
-
-                    medicationsByPet.isEmpty() -> {
-                        Text(
-                            text = "No active medications.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .align(androidx.compose.ui.Alignment.Center)
-                                .padding(16.dp)
-                        )
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            medicationsByPet.forEach { (pet, meds) ->
-                                // Pet name header
-                                item {
-                                    Text(
-                                        text = pet?.name ?: "Unknown Pet",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                                    )
-                                }
-                                items(meds) { med ->
-                                    OwnerMedicationCard(medication = med, pet = pet)
-                                }
-                            }
+                    isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    errorMessage != null -> Text(
+                        text = errorMessage,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.align(Alignment.Center).padding(16.dp)
+                    )
+                    pets.isEmpty() -> Text(
+                        text = "Add a pet to see its prescriptions here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).padding(16.dp)
+                    )
+                    else -> Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Pets with prescriptions first.
+                        pets.sortedByDescending { pet -> prescriptions.any { it.pet_id == pet.id } }.forEach { pet ->
+                            Text(pet.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            OwnerPrescriptionsSection(
+                                pet = pet,
+                                prescriptions = prescriptions.filter { it.pet_id == pet.id },
+                                vetNames = vetNames,
+                                isLoading = false,
+                                errorMessage = ""
+                            )
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-// ── Helper composables ────────────────────────────────────────────────────────
-
-@Composable
-fun OwnerMedicationCard(medication: Medication, pet: Pet?) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = medication.name,
-                style = MaterialTheme.typography.titleMedium
-            )
-            if (pet != null) {
-                Text(
-                    text = pet.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(
-                text = "${medication.dosage} • ${medication.frequency}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!medication.scheduled_times.isNullOrEmpty()) {
-                Text(
-                    text = medication.scheduled_times.joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!medication.end_date.isNullOrBlank()) {
-                Text(
-                    text = "Until ${medication.end_date}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!medication.special_instructions.isNullOrBlank()) {
-                Text(
-                    text = medication.special_instructions,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }

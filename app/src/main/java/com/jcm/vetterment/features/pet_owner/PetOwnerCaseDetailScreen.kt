@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.CaseVisitDetailsSection
+import com.jcm.vetterment.features.data_models.hasVisitDetails
 import com.jcm.vetterment.features.staff.cases.CaseVisualizationSection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +20,7 @@ import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.staff.cases.CaseStages
 import com.jcm.vetterment.features.staff.cases.CaseTimeline
 import com.jcm.vetterment.supabase.GetCaseData
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
 
@@ -150,7 +153,6 @@ private fun PetOwnerCaseDetailBody(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        CaseVisualizationSection(case, canManage = false)
         // ── Pet summary card ──────────────────────────────────────────────
         if (pet != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -193,14 +195,19 @@ private fun PetOwnerCaseDetailBody(
             }
         }
 
-        // ── Timeline ──────────────────────────────────────────────────────
-        HorizontalDivider()
-        Text(
-            text = "Status",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
-        CaseTimeline(stages = stages, currentIndex = currentIndex)
+        // ── Timeline (Confinement and Surgery only) ───────────────────────
+        if (CaseStages.hasTimeline(case.case_type)) {
+            HorizontalDivider()
+            Text(
+                text = "Status",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            CaseTimeline(stages = stages, currentIndex = currentIndex)
+        }
+
+        // ── 3D model from the vet (Confinement and Surgery only, read-only) ──
+        CaseVisualizationSection(case, canManage = false, petName = pet?.name, showWhenEmpty = true, ownerView = true)
 
         // ── Case info — owner-safe fields only ────────────────────────────
         HorizontalDivider()
@@ -216,10 +223,23 @@ private fun PetOwnerCaseDetailBody(
                 .replace("_", " ")
                 .replaceFirstChar { it.uppercase() }
         )
-        CaseOwnerRow("Status", CaseStages.displayName(case.current_status))
+        CaseOwnerRow("Status", case.medicalCaseStatusLabel())
         case.admission_date?.let { CaseOwnerRow("Admission Date", it) }
         case.expected_discharge_date?.let { CaseOwnerRow("Expected Discharge", it) }
         case.actual_discharge_date?.let { CaseOwnerRow("Discharge Date", it) }
+
+        // ── Visit details recorded by the vet (read-only for owners) ──────
+        // Simple visits (no timeline) also show the vet's diagnosis and plan.
+        val simpleVisit = !CaseStages.hasTimeline(case.case_type)
+        if (case.hasVisitDetails() || simpleVisit) {
+            HorizontalDivider()
+            Text(
+                text = "Visit Details",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            CaseVisitDetailsSection(case, includeAssessment = simpleVisit)
+        }
 
         // ── Discharge summary — visible to owner once completed ───────────
         if (isCompleted) {

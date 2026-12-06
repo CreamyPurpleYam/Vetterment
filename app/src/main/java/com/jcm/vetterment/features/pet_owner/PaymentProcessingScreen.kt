@@ -48,15 +48,15 @@ fun PaymentProcessingScreen(
                         message = "Payment confirmed. Check your appointments to see whether the booking was saved."
                         paymentCaptured = true
                     } else {
-                        message = "Couldn?t confirm your payment. Check your payment activity before trying again."
+                        message = "Couldn’t confirm your payment. Check your payment activity before trying again."
                     }
                 } else {
                     captureResult.exceptionOrNull()?.printStackTrace()
-                    message = "Couldn?t confirm your payment. Check your payment activity before trying again."
+                    message = "Couldn’t confirm your payment. Check your payment activity before trying again."
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
-                message = "Couldn?t confirm your payment. Check your payment activity before trying again."
+                message = "Couldn’t confirm your payment. Check your payment activity before trying again."
             } finally {
                 isProcessing = false
             }
@@ -72,7 +72,7 @@ fun PaymentProcessingScreen(
             capturePayment()
         } else {
             isProcessing = false
-            message = "Couldn?t confirm your payment. Check your payment activity before trying again."
+            message = "Couldn’t confirm your payment. Check your payment activity before trying again."
         }
     }
 

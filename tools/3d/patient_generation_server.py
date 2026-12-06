@@ -177,8 +177,22 @@ def backend(work, method, path, **kwargs):
 def check_rollout(work):
     result = backend(work, "POST", "/rest/v1/rpc/register_patient_body_model",
                      json={"p_case_id": work["id"], "p_object_path": None})
+    if result.status_code == 400:
+        for reason in ("Only the veterinarian who claimed this case can change its 3D model",
+                       "3D models are only available for Confinement and Surgery cases",
+                       "This account is deactivated", "Veterinarian access required"):
+            if reason in result.text:
+                raise WorkflowError(reason + ".")
     if result.status_code != 400 or "Model file is missing or belongs to another pet" not in result.text:
         raise WorkflowError("Model review storage is unavailable. Apply the approved Supabase rollout first.")
+
+
+def attach_to_case(work, path=None, model_id=None):
+    # Finished models are linked to the case straight away; there is no separate apply step.
+    payload = {"p_case_id": work["id"], "p_object_path": path, "p_model_id": model_id}
+    response = backend(work, "POST", "/rest/v1/rpc/save_case_visualization", json=payload)
+    response.raise_for_status()
+    return str(UUID(response.json()))
 
 
 def prepare(work):
@@ -297,10 +311,7 @@ def generate(work):
         data = converted.read_bytes()
         path = f'{work["pet"].name}/{sha256(data).hexdigest()}.glb'
         upload(work, path, "model/gltf-binary", data)
-        response = backend(work, "POST", "/rest/v1/rpc/register_patient_body_model",
-                           json={"p_case_id": work["id"], "p_object_path": path})
-        response.raise_for_status()
-        model = str(UUID(response.json()))
+        model = attach_to_case(work, path=path)
         upload(work, path[:-4] + ".png", "image/png", preview.read_bytes())
         mark(4, "Completed")
         with LOCK:
@@ -490,7 +501,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     approved = (pet / "approved.png").read_bytes()
                 if state.get("phase") == "review" and state.get("approved") == sha256(approved).hexdigest():
-                    return  # The same approved input already has a reviewable model for this case.
+                    # The same approved input already produced a model for this case: link it again.
+                    if state.get("model_id"):
+                        attach_to_case(work, model_id=state["model_id"])
+                    return
                 job = str(uuid4())
                 job_directory = work["case"] / job
                 job_directory.mkdir()

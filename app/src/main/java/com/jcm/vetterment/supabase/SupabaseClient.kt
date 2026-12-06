@@ -26,7 +26,11 @@ object SupabaseClient {
         try {
             client.auth.signOut()
         } finally {
-            withContext(NonCancellable) { ModelFileCache.clear(application.cacheDir) }
+            withContext(NonCancellable) {
+                ModelFileCache.clear(application.cacheDir)
+                // Medicine reminders belong to the signed-out owner.
+                com.jcm.vetterment.reminders.PrescriptionReminders.clearAll(application)
+            }
         }
     }
 

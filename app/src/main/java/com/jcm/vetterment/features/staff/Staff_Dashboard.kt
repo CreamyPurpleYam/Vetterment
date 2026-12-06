@@ -28,6 +28,9 @@ import com.jcm.vetterment.navigation.HeadVetRoutes
 import com.jcm.vetterment.navigation.StaffRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.loadClinicalOverview
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
 
@@ -81,8 +84,10 @@ fun StaffDashboardScreen(
             appointments = loadedAppointments
 
             // Load patients
+            // Same patient data and status rules the vets' screens use
+            // (the old patient_list view stopped at 20 pets).
             val loadedPatients =
-                GetPetData.getPatientList()
+                loadClinicalOverview().patients
 
             patientList = loadedPatients
 
@@ -90,10 +95,7 @@ fun StaffDashboardScreen(
             val loadedCases =
                 GetCaseData.getAllCases()
 
-            activeCases = loadedCases.filter {
-                it.current_status != "COMPLETED" &&
-                        it.current_status != "DISCHARGED"
-            }
+            activeCases = loadedCases.filter { it.isActiveMedicalCase() }
 
             // Recent activity
             val progressItems =
@@ -153,7 +155,8 @@ fun StaffDashboardScreen(
         }
     val unclaimedCases =
         activeCases.count {
-            it.assigned_vet_id == null
+            // Only Confinement and Surgery cases are claimed and advanced.
+            it.assigned_vet_id == null && CaseStages.hasTimeline(it.case_type)
         }
     val activeCaseCount =
         activeCases.size
@@ -527,14 +530,14 @@ private fun NeedsAttentionCard(
                 )
 
                 Text(
-                    text = CaseStages.displayName(case.current_status),
+                    text = case.medicalCaseStatusLabel(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             Text(
-                text = CaseStages.displayName(case.current_status),
+                text = case.medicalCaseStatusLabel(),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

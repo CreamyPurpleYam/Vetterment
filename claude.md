@@ -85,6 +85,8 @@ The treatment progression has exactly three stages:
 2. Recovery
 3. Discharge (Ready for Pick-up)
 
+Only Confinement and Surgery cases are claimed by a veterinarian and advanced through these stages. Other record types (consultations, emergencies, legacy rows) have no timeline to claim or advance.
+
 Treatment progress begins only when the pet is physically brought to and accepted by the clinic. Booking or confirming an appointment must not automatically start treatment or create an active treatment case.
 
 PetHub operates on a first-come-first-served, walk-in basis and accepts emergencies. Do not introduce guaranteed appointment slots, queue priority, or assumptions that conflict with this workflow.
@@ -93,6 +95,13 @@ PetHub operates on a first-come-first-served, walk-in basis and accepts emergenc
 - Follow-up checkups are not a fourth appointment option.
 - Veterinarians initiate them from an existing pet profile.
 - They should be associated with the pet's medical history and should not create a confinement or surgery timeline.
+
+### Prescriptions
+
+- Prescriptions are stored in the `prescriptions` table (pet-level, with an optional link to a case). It replaces the old `medications` table, which the app no longer reads or writes.
+- Only Veterinarian and Head Veterinarian can prescribe or stop a prescription. Clinical Staff and Pet Owners view them only.
+- Fields: medicine (typed freely), dose, frequency, dose times, duration (days or until stopped), start date, and instructions. No refills or PDF output.
+- Dose reminders are in-app alarms on the device. They never write to the phone calendar.
 
 ### Payments
 

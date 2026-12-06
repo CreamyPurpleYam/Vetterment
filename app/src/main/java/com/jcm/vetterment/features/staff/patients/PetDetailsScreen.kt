@@ -29,14 +29,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.components.DatePickerField
 import com.jcm.vetterment.features.components.TimePickerField
+import com.jcm.vetterment.supabase.DAILY_LIMIT_FULL_MESSAGE
+import com.jcm.vetterment.supabase.DailyLimitReachedException
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetPetData
-import com.jcm.vetterment.supabase.GetMedicationData
+import com.jcm.vetterment.supabase.GetPrescriptionData
+import com.jcm.vetterment.supabase.PrescriptionSchedule
+import com.jcm.vetterment.features.data_models.Prescription
 import com.jcm.vetterment.supabase.clinicDate
 import com.jcm.vetterment.supabase.GetProfileData
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Edit
+import com.jcm.vetterment.features.data_models.Vaccination
+import com.jcm.vetterment.supabase.GetVaccinationData
+import com.jcm.vetterment.supabase.VaccineSchedule
 import androidx.compose.material3.TextButton
 
 @Composable
@@ -58,7 +65,27 @@ fun PetDetailsScreen(
     val scope = rememberCoroutineScope()
     var editWriteError by remember { mutableStateOf("") }
     var followUpError by remember { mutableStateOf("") }
-    BackHandler(enabled = isSaving || isSchedulingFollowUp) {}
+    var vaccinations by remember { mutableStateOf<List<Vaccination>>(emptyList()) }
+    var vaccinationVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var loadingVaccinations by remember { mutableStateOf(true) }
+    var vaccinationError by remember { mutableStateOf("") }
+    var showVaccinationDialog by remember { mutableStateOf(false) }
+    var editingVaccination by remember { mutableStateOf<Vaccination?>(null) }
+    var isSavingVaccination by remember { mutableStateOf(false) }
+    var vaccinationWriteError by remember { mutableStateOf("") }
+    var prescriptions by remember { mutableStateOf<List<Prescription>>(emptyList()) }
+    var prescriptionVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var loadingPrescriptions by remember { mutableStateOf(true) }
+    var prescriptionError by remember { mutableStateOf("") }
+    var showPrescribeDialog by remember { mutableStateOf(false) }
+    var editingPrescription by remember { mutableStateOf<Prescription?>(null) }
+    var prescriptionToStop by remember { mutableStateOf<Prescription?>(null) }
+    var isSavingPrescription by remember { mutableStateOf(false) }
+    var prescriptionWriteError by remember { mutableStateOf("") }
+    var showVisitDialog by remember { mutableStateOf(false) }
+    var isSavingVisit by remember { mutableStateOf(false) }
+    var visitWriteError by remember { mutableStateOf("") }
+    BackHandler(enabled = isSaving || isSchedulingFollowUp || isSavingVaccination || isSavingPrescription || isSavingVisit) {}
 
     LaunchedEffect(petId) {
         isLoading = true
@@ -79,6 +106,186 @@ fun PetDetailsScreen(
         } finally {
             isLoading = false
         }
+    }
+
+    // Vaccinations load separately so a failure here doesn't hide the rest of the profile.
+    LaunchedEffect(petId) {
+        loadingVaccinations = true
+        vaccinationError = ""
+        try {
+            vaccinations = GetVaccinationData.getVaccinationsForPet(petId, reportFailure = true)
+            vaccinationVetNames = loadVetNames(vaccinations.mapNotNull { it.administered_by })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            vaccinationError = "Unable to load vaccinations."
+        } finally {
+            loadingVaccinations = false
+        }
+    }
+
+    // Prescriptions load separately so a failure here doesn't hide the rest of the profile.
+    LaunchedEffect(petId) {
+        loadingPrescriptions = true
+        prescriptionError = ""
+        try {
+            prescriptions = GetPrescriptionData.getPrescriptionsForPet(petId, reportFailure = true)
+            prescriptionVetNames = loadVetNames(prescriptions.mapNotNull { it.prescribed_by })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            prescriptionError = "Unable to load prescriptions."
+        } finally {
+            loadingPrescriptions = false
+        }
+    }
+
+    // Record a visit — vet and head vet only. Saved as a completed case with
+    // no timeline, so it never counts as active care or blocks a new case.
+    if (showVisitDialog && pet != null) {
+        RecordVisitDialog(
+            petName = pet!!.name,
+            isSaving = isSavingVisit,
+            writeError = visitWriteError,
+            onDismiss = {
+                if (!isSavingVisit) {
+                    showVisitDialog = false
+                    visitWriteError = ""
+                }
+            },
+            onSave = { details ->
+                if (isSavingVisit) return@RecordVisitDialog
+                isSavingVisit = true
+                visitWriteError = ""
+                scope.launch {
+                    try {
+                        val saved = saveVisit(petId, details)
+                        cases = listOf(saved) + cases.filter { it.id != saved.id }
+                        showVisitDialog = false
+                        // The server copies the latest weighed visit to the pet's weight.
+                        if (details.weightKg != null) {
+                            GetPetData.getPetById(petId, includeInactive = true)?.let { pet = it }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        visitWriteError = e.message ?: VISIT_SAVE_ERROR
+                    } finally {
+                        isSavingVisit = false
+                    }
+                }
+            }
+        )
+    }
+
+    // Prescribe / edit a medicine — vet and head vet only
+    if (showPrescribeDialog && pet != null) {
+        PrescribeMedicineDialog(
+            petId = petId,
+            petName = pet!!.name,
+            // Link the prescription to the active medical case when there is exactly one.
+            caseId = cases.filter { it.id != null && it.isActiveMedicalCase() }.singleOrNull()?.id,
+            existing = editingPrescription,
+            isSaving = isSavingPrescription,
+            writeError = prescriptionWriteError,
+            onDismiss = {
+                if (!isSavingPrescription) {
+                    showPrescribeDialog = false
+                    editingPrescription = null
+                    prescriptionWriteError = ""
+                }
+            },
+            onSave = { prescription ->
+                if (isSavingPrescription) return@PrescribeMedicineDialog
+                isSavingPrescription = true
+                prescriptionWriteError = ""
+                scope.launch {
+                    try {
+                        val saved = savePrescription(prescription)
+                        prescriptions = listOf(saved) + prescriptions.filter { it.id != saved.id }
+                        prescriptionVetNames = loadVetNames(prescriptions.mapNotNull { it.prescribed_by })
+                        showPrescribeDialog = false
+                        editingPrescription = null
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        prescriptionWriteError = e.message ?: PRESCRIPTION_SAVE_ERROR
+                    } finally {
+                        isSavingPrescription = false
+                    }
+                }
+            }
+        )
+    }
+
+    prescriptionToStop?.let { toStop ->
+        StopPrescriptionDialog(
+            prescription = toStop,
+            isStopping = isSavingPrescription,
+            error = prescriptionWriteError,
+            onDismiss = { if (!isSavingPrescription) { prescriptionToStop = null; prescriptionWriteError = "" } },
+            onConfirm = {
+                if (isSavingPrescription) return@StopPrescriptionDialog
+                isSavingPrescription = true
+                prescriptionWriteError = ""
+                scope.launch {
+                    try {
+                        val stopped = toStop.id?.let { stopPrescription(it) }
+                        if (stopped != null) {
+                            prescriptions = prescriptions.map { if (it.id == stopped.id) stopped else it }
+                            prescriptionToStop = null
+                        } else {
+                            prescriptionWriteError = PRESCRIPTION_SAVE_ERROR
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        prescriptionWriteError = e.message ?: PRESCRIPTION_SAVE_ERROR
+                    } finally {
+                        isSavingPrescription = false
+                    }
+                }
+            }
+        )
+    }
+
+    // Record / edit a vaccination — vet and head vet only
+    if (showVaccinationDialog && pet != null) {
+        RecordVaccinationDialog(
+            pet = pet!!,
+            history = vaccinations,
+            existing = editingVaccination,
+            isSaving = isSavingVaccination,
+            writeError = vaccinationWriteError,
+            onDismiss = {
+                if (!isSavingVaccination) {
+                    showVaccinationDialog = false
+                    editingVaccination = null
+                    vaccinationWriteError = ""
+                }
+            },
+            onSave = { dose ->
+                if (isSavingVaccination) return@RecordVaccinationDialog
+                isSavingVaccination = true
+                vaccinationWriteError = ""
+                scope.launch {
+                    try {
+                        val saved = if (dose.id == null) GetVaccinationData.addVaccination(dose)
+                        else GetVaccinationData.updateVaccination(dose)
+                        if (saved != null) {
+                            vaccinations = listOf(saved) + vaccinations.filter { it.id != saved.id }
+                            vaccinationVetNames = loadVetNames(vaccinations.mapNotNull { it.administered_by })
+                            showVaccinationDialog = false
+                            editingVaccination = null
+                        } else {
+                            vaccinationWriteError = "Unable to confirm the vaccination was saved. Check the list before retrying."
+                        }
+                    } finally {
+                        isSavingVaccination = false
+                    }
+                }
+            }
+        )
     }
 
     // Schedule follow-up — vet-initiated consultation from the pet profile
@@ -112,6 +319,8 @@ fun PetDetailsScreen(
                         } else {
                             followUpError = "Unable to confirm the follow-up. Check appointments before retrying."
                         }
+                    } catch (_: DailyLimitReachedException) {
+                        followUpError = DAILY_LIMIT_FULL_MESSAGE
                     } catch (e: Exception) {
                         e.printStackTrace()
                         followUpError = "Unable to confirm the follow-up. Check appointments before retrying."
@@ -163,7 +372,33 @@ fun PetDetailsScreen(
         onFollowUpClick = {
             followUpSuccess = false
             showFollowUpDialog = true
-        }
+        },
+        vaccinations = vaccinations,
+        vaccinationVetNames = vaccinationVetNames,
+        loadingVaccinations = loadingVaccinations,
+        vaccinationError = vaccinationError,
+        onRecordVaccination = if (Roles.isVetLevel(clinicalRole)) { { editing ->
+            editingVaccination = editing
+            vaccinationWriteError = ""
+            showVaccinationDialog = true
+        } } else null,
+        prescriptions = prescriptions,
+        prescriptionVetNames = prescriptionVetNames,
+        loadingPrescriptions = loadingPrescriptions,
+        prescriptionError = prescriptionError,
+        onPrescribe = if (Roles.isVetLevel(clinicalRole)) { { editing ->
+            editingPrescription = editing
+            prescriptionWriteError = ""
+            showPrescribeDialog = true
+        } } else null,
+        onStopPrescription = if (Roles.isVetLevel(clinicalRole)) { { toStop ->
+            prescriptionWriteError = ""
+            prescriptionToStop = toStop
+        } } else null,
+        onRecordVisit = if (Roles.isVetLevel(clinicalRole)) { {
+            visitWriteError = ""
+            showVisitDialog = true
+        } } else null
     )
 }
 
@@ -179,7 +414,19 @@ fun PetDetailsContent(
     onCaseClick: (Case) -> Unit,
     onEditClick: () -> Unit,
     onFollowUpClick: () -> Unit,
-    onCreateMedicalCase: (() -> Unit)? = null
+    onCreateMedicalCase: (() -> Unit)? = null,
+    vaccinations: List<Vaccination> = emptyList(),
+    vaccinationVetNames: Map<String, String> = emptyMap(),
+    loadingVaccinations: Boolean = false,
+    vaccinationError: String = "",
+    onRecordVaccination: ((Vaccination?) -> Unit)? = null,
+    prescriptions: List<Prescription> = emptyList(),
+    prescriptionVetNames: Map<String, String> = emptyMap(),
+    loadingPrescriptions: Boolean = false,
+    prescriptionError: String = "",
+    onPrescribe: ((Prescription?) -> Unit)? = null,
+    onStopPrescription: ((Prescription) -> Unit)? = null,
+    onRecordVisit: (() -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
@@ -236,7 +483,19 @@ fun PetDetailsContent(
                         owner = owner,
                         cases = cases,
                         onCaseClick = onCaseClick,
-                        onCreateMedicalCase = onCreateMedicalCase
+                        onCreateMedicalCase = onCreateMedicalCase,
+                        vaccinations = vaccinations,
+                        vaccinationVetNames = vaccinationVetNames,
+                        loadingVaccinations = loadingVaccinations,
+                        vaccinationError = vaccinationError,
+                        onRecordVaccination = onRecordVaccination,
+                        prescriptions = prescriptions,
+                        prescriptionVetNames = prescriptionVetNames,
+                        loadingPrescriptions = loadingPrescriptions,
+                        prescriptionError = prescriptionError,
+                        onPrescribe = onPrescribe,
+                        onStopPrescription = onStopPrescription,
+                        onRecordVisit = onRecordVisit
                     )
                 }
             }
@@ -250,23 +509,24 @@ private fun PetDetailsBody(
     owner: Profile?,
     cases: List<Case>,
     onCaseClick: (Case) -> Unit,
-    onCreateMedicalCase: (() -> Unit)?
+    onCreateMedicalCase: (() -> Unit)?,
+    vaccinations: List<Vaccination>,
+    vaccinationVetNames: Map<String, String>,
+    loadingVaccinations: Boolean,
+    vaccinationError: String,
+    onRecordVaccination: ((Vaccination?) -> Unit)?,
+    prescriptions: List<Prescription>,
+    prescriptionVetNames: Map<String, String>,
+    loadingPrescriptions: Boolean,
+    prescriptionError: String,
+    onPrescribe: ((Prescription?) -> Unit)?,
+    onStopPrescription: ((Prescription) -> Unit)?,
+    onRecordVisit: (() -> Unit)?
 ) {
-    var prescriptionCases by remember(pet.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var loadingPrescriptions by remember(pet.id) { mutableStateOf(true) }
-    var prescriptionError by remember(pet.id) { mutableStateOf("") }
-    LaunchedEffect(cases) {
-        loadingPrescriptions = true
-        prescriptionError = ""
-        try {
-            prescriptionCases = GetMedicationData.activePrescriptionCaseIds(cases.mapNotNull { it.id }, clinicDate())
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            prescriptionError = "Unable to check ongoing prescriptions."
-        } finally {
-            loadingPrescriptions = false
-        }
+    // Cases with a medicine being given today (shown as "Ongoing prescription").
+    val prescriptionCases = remember(prescriptions) {
+        val today = java.time.LocalDate.parse(clinicDate())
+        prescriptions.filter { PrescriptionSchedule.isActiveOn(it, today) }.mapNotNullTo(mutableSetOf()) { it.case_id }
     }
     Column(
         modifier = Modifier
@@ -298,6 +558,10 @@ private fun PetDetailsBody(
 
         HorizontalDivider()
         DetailSection(title = "Medical Records") {
+            // Any visit (e.g. a consultation) is recorded as a completed case with no timeline.
+            onRecordVisit?.let { action ->
+                OutlinedButton(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("Record Visit") }
+            }
             val activeCases = cases.filter { it.id != null && it.isActiveMedicalCase() }
             onCreateMedicalCase?.let { action ->
                 if (activeCases.isEmpty()) {
@@ -343,6 +607,7 @@ private fun PetDetailsBody(
             val records = cases.filter {
                 it.id != null && (type == "All types" || it.case_type == type) &&
                     matchesSearch(query, it.case_type, it.current_status, it.diagnosis, it.discharge_summary,
+                        it.chief_complaint, it.exam_findings, it.treatment_plan,
                         it.admission_date, it.created_at)
             }
             var visible by remember(query, type) { mutableIntStateOf(10) }
@@ -354,6 +619,56 @@ private fun PetDetailsBody(
             if (visible < records.size) TextButton(onClick = { visible += 10 }) { Text("Load more") }
         }
         pet.id?.let { PatientModelPreview(it) }
+
+        HorizontalDivider()
+
+        DetailSection(title = "Prescriptions") {
+            onPrescribe?.let { prescribe ->
+                Button(onClick = { prescribe(null) }, modifier = Modifier.fillMaxWidth()) { Text("Prescribe Medicine") }
+            }
+            if (loadingPrescriptions || prescriptionError.isNotEmpty()) {
+                ListStatus(loadingPrescriptions, prescriptionError, false, "")
+            } else {
+                PrescriptionList(
+                    prescriptions = prescriptions,
+                    vetNames = prescriptionVetNames,
+                    emptyText = if (prescriptions.isEmpty()) "No prescriptions yet." else "No current prescriptions.",
+                    onEditClick = onPrescribe?.let { edit -> { p: Prescription -> edit(p) } },
+                    onStopClick = onStopPrescription
+                )
+            }
+        }
+
+        HorizontalDivider()
+
+        DetailSection(title = "Vaccinations") {
+            onRecordVaccination?.let { record ->
+                Button(onClick = { record(null) }, modifier = Modifier.fillMaxWidth()) { Text("Record Vaccination") }
+            }
+            val latest = VaccineSchedule.latestPerVaccine(vaccinations)
+            ListStatus(loadingVaccinations, vaccinationError, latest.isEmpty(), "No vaccination records yet.")
+            if (!loadingVaccinations && vaccinationError.isEmpty()) {
+                latest.forEach { dose ->
+                    VaccineSummaryCard(
+                        latestDose = dose,
+                        vetName = dose.administered_by?.let { vaccinationVetNames[it] }
+                    )
+                }
+                if (vaccinations.isNotEmpty()) {
+                    var showHistory by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { showHistory = !showHistory }) {
+                        Text(if (showHistory) "Hide full history" else "View full history (${vaccinations.size})")
+                    }
+                    if (showHistory) {
+                        VaccinationHistoryList(
+                            history = vaccinations,
+                            vetNames = vaccinationVetNames,
+                            onEditClick = onRecordVaccination?.let { record -> { dose: Vaccination -> record(dose) } }
+                        )
+                    }
+                }
+            }
+        }
 
         HorizontalDivider()
 
@@ -407,7 +722,8 @@ private fun CaseHistoryItem(case: Case, activePrescription: Boolean, onClick: ()
     RecordLinkCard(
         title = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() },
         subtitle = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded",
-        status = if (activePrescription) "$status | Ongoing prescription" else status,
+        status = listOfNotNull(status, caseVitalsSummary(case), "Ongoing prescription".takeIf { activePrescription })
+            .joinToString(" | "),
         summary = listOf(case.diagnosis, case.discharge_summary, case.notes).firstOrNull { !it.isNullOrBlank() },
         onClick = onClick
     )
@@ -721,5 +1037,71 @@ fun ScheduleFollowUpDialog(
                 Text("Cancel")
             }
         }
+    )
+}
+
+// ─── Functions ─────────────────────────────────────────────────────────────────
+
+/** Vet names for the given profile ids (empty when profiles can't be read). */
+internal suspend fun loadVetNames(vetIds: List<String>): Map<String, String> =
+    try {
+        GetProfileData.getProfilesByIds(vetIds.distinct())
+            .mapValues { it.value.full_name }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+internal const val PRESCRIPTION_SAVE_ERROR =
+    "Unable to confirm the prescription was saved. Check the list before retrying."
+
+/** Adds or updates a prescription; throws with a user-facing message on failure. */
+internal suspend fun savePrescription(prescription: Prescription): Prescription {
+    val saved = try {
+        if (prescription.id == null) GetPrescriptionData.addPrescription(prescription)
+        else GetPrescriptionData.updatePrescription(prescription)
+    } catch (e: GetPrescriptionData.NotSetUpException) {
+        throw IllegalStateException(PRESCRIPTIONS_NOT_SET_UP)
+    }
+    return saved ?: throw IllegalStateException(PRESCRIPTION_SAVE_ERROR)
+}
+
+/** Stops a prescription; null if the update didn't land. */
+internal suspend fun stopPrescription(prescriptionId: String): Prescription? =
+    try {
+        GetPrescriptionData.stopPrescription(prescriptionId)
+    } catch (e: GetPrescriptionData.NotSetUpException) {
+        throw IllegalStateException(PRESCRIPTIONS_NOT_SET_UP)
+    }
+
+internal const val PRESCRIPTIONS_NOT_SET_UP =
+    "Prescriptions aren't set up on the server yet. Run the prescriptions SQL in Supabase first."
+
+/** Confirms stopping a medicine early. */
+@Composable
+internal fun StopPrescriptionDialog(
+    prescription: Prescription,
+    isStopping: Boolean,
+    error: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isStopping) onDismiss() },
+        properties = submissionDialogProperties(isStopping),
+        title = { Text("Stop ${prescription.medicine_name}?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                Text("The owner will no longer be reminded to give it. It stays in the pet's prescription history.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = !isStopping) {
+                if (isStopping) SubmissionProgress("Stopping...") else Text("Stop medicine", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !isStopping) { Text("Cancel") } }
     )
 }

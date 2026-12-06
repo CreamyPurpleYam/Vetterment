@@ -23,15 +23,30 @@ import com.jcm.vetterment.features.components.DatePickerField
 import kotlinx.coroutines.launch
 import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.CaseProgress
-import com.jcm.vetterment.features.data_models.Medication
+import com.jcm.vetterment.features.data_models.Prescription
+import com.jcm.vetterment.features.components.PrescriptionList
+import com.jcm.vetterment.features.staff.patients.PRESCRIPTION_SAVE_ERROR
+import com.jcm.vetterment.features.staff.patients.PrescribeMedicineDialog
+import com.jcm.vetterment.features.staff.patients.StopPrescriptionDialog
+import com.jcm.vetterment.features.staff.patients.loadVetNames
+import com.jcm.vetterment.features.staff.patients.savePrescription
+import com.jcm.vetterment.features.staff.patients.stopPrescription
 import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.navigation.CaseRoutes
+import com.jcm.vetterment.supabase.CaseVisualizationData
 import com.jcm.vetterment.supabase.GetCaseData
-import com.jcm.vetterment.supabase.GetMedicationData
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
+import com.jcm.vetterment.supabase.GetPrescriptionData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.features.components.CaseVisitDetailsSection
+import com.jcm.vetterment.features.data_models.toVisitDetails
+import com.jcm.vetterment.features.data_models.hasVisitDetails
+import com.jcm.vetterment.features.staff.patients.RecordVisitDialog
+import com.jcm.vetterment.features.staff.patients.VISIT_SAVE_ERROR
+import com.jcm.vetterment.features.staff.patients.saveVisit
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -54,15 +69,21 @@ fun CaseDetailsScreen(
     var currentProfile by remember { mutableStateOf<Profile?>(null) }
     var assignedVet by remember { mutableStateOf<Profile?>(null) }
     val coroutineScope = rememberCoroutineScope()
-    var medications by remember { mutableStateOf<List<Medication>>(emptyList()) }
-    var showAddMedicationDialog by remember { mutableStateOf(false) }
-    var medicationToDiscontinue by remember { mutableStateOf<Medication?>(null) }
+    var prescriptions by remember { mutableStateOf<List<Prescription>>(emptyList()) }
+    var prescriptionVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var showPrescribeDialog by remember { mutableStateOf(false) }
+    var editingPrescription by remember { mutableStateOf<Prescription?>(null) }
+    var prescriptionToStop by remember { mutableStateOf<Prescription?>(null) }
+    var prescriptionWriteError by remember { mutableStateOf("") }
     var isDiscontinuing by remember { mutableStateOf(false) }
     var isEditingCase by remember { mutableStateOf(false) }
     var isRecordingPickup by remember { mutableStateOf(false) }
     var editError by remember { mutableStateOf("") }
     var advanceError by remember { mutableStateOf("") }
-    val writePending = isAdvancing || isClaiming || isDiscontinuing || isEditingCase || isRecordingPickup
+    var showVisitDialog by remember { mutableStateOf(false) }
+    var isSavingVisit by remember { mutableStateOf(false) }
+    var visitWriteError by remember { mutableStateOf("") }
+    val writePending = isAdvancing || isClaiming || isDiscontinuing || isEditingCase || isRecordingPickup || isSavingVisit
     BackHandler(enabled = writePending) {}
 
     // Initial load — keyed on caseId, not a boolean flag
@@ -83,7 +104,8 @@ fun CaseDetailsScreen(
             assignedVet = fetchedCase.assigned_vet_id?.let {
                 GetProfileData.getProfileById(it)
             }
-            medications = GetMedicationData.getMedicationsForCase(caseId)
+            prescriptions = GetPrescriptionData.getPrescriptionsForCase(caseId)
+            prescriptionVetNames = loadVetNames(prescriptions.mapNotNull { it.prescribed_by })
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = "Unable to load case details."
@@ -171,48 +193,74 @@ fun CaseDetailsScreen(
                 }
             }
         },
-        medications = medications,
-        onAddMedicationClick = { if (!writePending) showAddMedicationDialog = true },
-        onDiscontinueMedicationClick = { if (!writePending) medicationToDiscontinue = it },
+        prescriptions = prescriptions,
+        prescriptionVetNames = prescriptionVetNames,
+        onPrescribeClick = { editing ->
+            if (!writePending) { editingPrescription = editing; prescriptionWriteError = ""; showPrescribeDialog = true }
+        },
+        onStopPrescriptionClick = { if (!writePending) { prescriptionWriteError = ""; prescriptionToStop = it } },
+        // Vitals and findings — vet and head vet only, any case type.
+        onRecordVisitClick = if (Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null) {
+            { if (!writePending) { visitWriteError = ""; showVisitDialog = true } }
+        } else null,
     )
 
-    if (medicationToDiscontinue != null) {
-        AlertDialog(
-            onDismissRequest = { if (!isDiscontinuing) medicationToDiscontinue = null },
-            properties = submissionDialogProperties(isDiscontinuing),
-            title = { Text("Discontinue Medication") },
-            text = {
-                Text(
-                    "Stop \"${medicationToDiscontinue?.name}\" for this case? " +
-                            "It will no longer appear in active medications."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !isDiscontinuing,
-                    onClick = {
-                        isDiscontinuing = true
-                        coroutineScope.launch {
-                            val medicationId = medicationToDiscontinue?.id
-                            val success = medicationId != null &&
-                                    GetMedicationData.deactivateMedication(medicationId)
-                            if (success) {
-                                medications = GetMedicationData.getMedicationsForCase(caseId)
-                                    .filter { it.is_active }
-                            } else {
-                                errorMessage = "Failed to discontinue medication."
-                            }
-                            isDiscontinuing = false
-                            medicationToDiscontinue = null
-                        }
+    val visitCase = case
+    if (showVisitDialog && visitCase != null) {
+        RecordVisitDialog(
+            petName = pet?.name ?: "this patient",
+            existing = visitCase.toVisitDetails(com.jcm.vetterment.supabase.clinicDate()),
+            showDate = !CaseStages.hasTimeline(visitCase.case_type),
+            isSaving = isSavingVisit,
+            writeError = visitWriteError,
+            onDismiss = { if (!isSavingVisit) { showVisitDialog = false; visitWriteError = "" } },
+            onSave = { details ->
+                if (isSavingVisit) return@RecordVisitDialog
+                isSavingVisit = true
+                visitWriteError = ""
+                coroutineScope.launch {
+                    try {
+                        case = saveVisit(visitCase.pet_id, details, case = visitCase)
+                        showVisitDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        visitWriteError = e.message ?: VISIT_SAVE_ERROR
+                    } finally {
+                        isSavingVisit = false
                     }
-                ) { Text("Discontinue") }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !isDiscontinuing,
-                    onClick = { medicationToDiscontinue = null }
-                ) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    prescriptionToStop?.let { toStop ->
+        StopPrescriptionDialog(
+            prescription = toStop,
+            isStopping = isDiscontinuing,
+            error = prescriptionWriteError,
+            onDismiss = { if (!isDiscontinuing) prescriptionToStop = null },
+            onConfirm = {
+                if (isDiscontinuing) return@StopPrescriptionDialog
+                isDiscontinuing = true
+                prescriptionWriteError = ""
+                coroutineScope.launch {
+                    try {
+                        val stopped = toStop.id?.let { stopPrescription(it) }
+                        if (stopped != null) {
+                            prescriptions = prescriptions.map { if (it.id == stopped.id) stopped else it }
+                            prescriptionToStop = null
+                        } else {
+                            prescriptionWriteError = PRESCRIPTION_SAVE_ERROR
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        prescriptionWriteError = e.message ?: PRESCRIPTION_SAVE_ERROR
+                    } finally {
+                        isDiscontinuing = false
+                    }
+                }
             }
         )
     }
@@ -276,14 +324,37 @@ fun CaseDetailsScreen(
         )
     }
 
-    if (showAddMedicationDialog) {
-        AddMedicationDialog(
+    val currentPet = pet
+    if (showPrescribeDialog && currentPet != null) {
+        var isSavingPrescription by remember { mutableStateOf(false) }
+        PrescribeMedicineDialog(
+            petId = currentPet.id ?: case?.pet_id.orEmpty(),
+            petName = currentPet.name,
             caseId = caseId,
-            onDismiss = { showAddMedicationDialog = false },
-            onSuccess = {
-                showAddMedicationDialog = false
+            existing = editingPrescription,
+            isSaving = isSavingPrescription,
+            writeError = prescriptionWriteError,
+            onDismiss = {
+                if (!isSavingPrescription) { showPrescribeDialog = false; editingPrescription = null; prescriptionWriteError = "" }
+            },
+            onSave = { prescription ->
+                if (isSavingPrescription) return@PrescribeMedicineDialog
+                isSavingPrescription = true
+                prescriptionWriteError = ""
                 coroutineScope.launch {
-                    medications = GetMedicationData.getMedicationsForCase(caseId)
+                    try {
+                        val saved = savePrescription(prescription)
+                        prescriptions = listOf(saved) + prescriptions.filter { it.id != saved.id }
+                        prescriptionVetNames = loadVetNames(prescriptions.mapNotNull { it.prescribed_by })
+                        showPrescribeDialog = false
+                        editingPrescription = null
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        prescriptionWriteError = e.message ?: PRESCRIPTION_SAVE_ERROR
+                    } finally {
+                        isSavingPrescription = false
+                    }
                 }
             }
         )
@@ -310,9 +381,11 @@ fun CaseDetailsContent(
     onClaimClick: () -> Unit,
     onEditClick: () -> Unit,
     onRecordPickup: () -> Unit,
-    medications: List<Medication>,
-    onAddMedicationClick: () -> Unit,
-    onDiscontinueMedicationClick: (Medication) -> Unit,
+    prescriptions: List<Prescription>,
+    prescriptionVetNames: Map<String, String> = emptyMap(),
+    onPrescribeClick: (Prescription?) -> Unit,
+    onStopPrescriptionClick: (Prescription) -> Unit,
+    onRecordVisitClick: (() -> Unit)? = null,
 ) {
     val isCompleted = case?.current_status in listOf("COMPLETED", "DISCHARGED")
     val isClaimed = case?.assigned_vet_id != null
@@ -403,9 +476,11 @@ fun CaseDetailsContent(
                         isClaiming = isClaiming,
                         onAdvanceClick = onAdvanceClick,
                         onClaimClick = onClaimClick,
-                        medications = medications,
-                        onAddMedicationClick = onAddMedicationClick,
-                        onDiscontinueMedicationClick = onDiscontinueMedicationClick,
+                        prescriptions = prescriptions,
+                        prescriptionVetNames = prescriptionVetNames,
+                        onPrescribeClick = onPrescribeClick,
+                        onStopPrescriptionClick = onStopPrescriptionClick,
+                        onRecordVisitClick = onRecordVisitClick,
                     )
                 }
             }
@@ -426,9 +501,11 @@ private fun CaseDetailsBody(
     isClaiming: Boolean,
     onAdvanceClick: () -> Unit,
     onClaimClick: () -> Unit,
-    medications: List<Medication>,
-    onAddMedicationClick: () -> Unit,
-    onDiscontinueMedicationClick: (Medication) -> Unit,
+    prescriptions: List<Prescription>,
+    prescriptionVetNames: Map<String, String> = emptyMap(),
+    onPrescribeClick: (Prescription?) -> Unit,
+    onStopPrescriptionClick: (Prescription) -> Unit,
+    onRecordVisitClick: (() -> Unit)? = null,
 ) {
     val stages = CaseStages.stagesFor(case.case_type)
     val currentIndex = stages.indexOf(case.current_status)
@@ -448,7 +525,6 @@ private fun CaseDetailsBody(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        CaseVisualizationSection(case, canManage = Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null)
         // ── Patient summary ───────────────────────────────────────────────
         if (pet != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -512,21 +588,26 @@ private fun CaseDetailsBody(
             }
         }
 
-        // ── Timeline ──────────────────────────────────────────────────────
+        // ── Timeline (Confinement and Surgery only) ───────────────────────
         HorizontalDivider()
-        Text(
-            text = "Timeline",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
-        CaseTimeline(stages = stages, currentIndex = currentIndex)
+        if (CaseStages.hasTimeline(case.case_type)) {
+            Text(
+                text = "Timeline",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            CaseTimeline(stages = stages, currentIndex = currentIndex)
+        }
 
         // ── Advance / status actions ──────────────────────────────────────
         if (!isCompleted) {
             if (!isClaimed) {
                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "This case must be claimed by a veterinarian before it can progress.",
+                        text = if (CaseStages.hasTimeline(case.case_type))
+                            "A veterinarian must claim this case before its treatment progress can advance."
+                        else
+                            "This record has no treatment timeline. Only Confinement and Surgery cases use treatment progress.",
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -534,7 +615,8 @@ private fun CaseDetailsBody(
                 }
             } else {
                 val isVet = Roles.isVetLevel(currentProfile?.role)
-                val nextStatus = if (isVet && currentIndex < stages.lastIndex)
+                // Stage advancing is only for Confinement and Surgery
+                val nextStatus = if (isVet && CaseStages.hasTimeline(case.case_type) && currentIndex < stages.lastIndex)
                     CaseStages.displayName(stages[currentIndex + 1]) else null
                 if (nextStatus != null) {
                     Button(
@@ -556,6 +638,22 @@ private fun CaseDetailsBody(
             }
         }
 
+        // ── 3D patient model (Confinement and Surgery only) ───────────────
+        // Only the vet who claimed the case creates/replaces the model and its pins;
+        // other vets, Head Vets and Clinical Staff view it read-only.
+        val canEditModel = CaseVisualizationData.canEdit(case, currentProfile)
+        CaseVisualizationSection(
+            case,
+            canManage = canEditModel,
+            petName = pet?.name,
+            showWhenEmpty = Roles.isStaff(currentProfile?.role),
+            readOnlyHint = when {
+                canEditModel || !Roles.isVetLevel(currentProfile?.role) -> null
+                case.assigned_vet_id == null -> "Claim this case to add a 3D model."
+                else -> "Only the vet who claimed this case can change its 3D model."
+            }
+        )
+
         HorizontalDivider()
 
         // ── Case information ──────────────────────────────────────────────
@@ -566,10 +664,30 @@ private fun CaseDetailsBody(
         )
         CaseDetailRow("Case Type", case.case_type.lowercase()
             .replaceFirstChar { it.uppercase() })
-        CaseDetailRow("Status", CaseStages.displayName(case.current_status))
+        CaseDetailRow("Status", case.medicalCaseStatusLabel())
         case.admission_date?.let { CaseDetailRow("Admission Date", it) }
         case.expected_discharge_date?.let { CaseDetailRow("Expected Discharge", it) }
         case.actual_discharge_date?.let { CaseDetailRow("Actual Discharge", it) }
+
+        // ── Visit details (vitals, complaint, findings) ───────────────────
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Visit Details",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            onRecordVisitClick?.let { action ->
+                TextButton(onClick = action) {
+                    Text(if (case.hasVisitDetails()) "Edit" else "+ Record")
+                }
+            }
+        }
+        CaseVisitDetailsSection(case)
 
         // ── Clinical details ──────────────────────────────────────────────
         if (listOf(
@@ -598,7 +716,7 @@ private fun CaseDetailsBody(
                 ?.let { CaseDetailRow("Discharge Summary", it) }
         }
 
-        // ── Medications ───────────────────────────────────────────────────
+        // ── Prescriptions (this case's medicines; the pet profile lists all of them) ──
         HorizontalDivider()
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -606,34 +724,24 @@ private fun CaseDetailsBody(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Medications",
+                text = "Prescriptions",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
             )
-            if (canManagePrescriptions && !isCompleted) {
-                TextButton(onClick = onAddMedicationClick) { Text("+ Add") }
+            if (canManagePrescriptions) {
+                TextButton(onClick = { onPrescribeClick(null) }) { Text("+ Prescribe") }
             }
         }
-        if (medications.none { it.is_active }) {
-            Text(
-                text = "No medications prescribed.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            medications.filter { it.is_active }.forEach { med ->
-                MedicationCard(
-                    medication = med,
-                    onDiscontinueClick = if (canManagePrescriptions) {
-                        { onDiscontinueMedicationClick(med) }
-                    } else null
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-        }
+        PrescriptionList(
+            prescriptions = prescriptions,
+            vetNames = prescriptionVetNames,
+            emptyText = if (prescriptions.isEmpty()) "No medicines prescribed for this case." else "No current prescriptions.",
+            onEditClick = if (canManagePrescriptions) onPrescribeClick else null,
+            onStopClick = if (canManagePrescriptions) onStopPrescriptionClick else null
+        )
 
-        // ── Progress history ──────────────────────────────────────────────
-        if (progress.isNotEmpty()) {
+        // ── Progress history (Confinement and Surgery only) ───────────────
+        if (CaseStages.hasTimeline(case.case_type) && progress.isNotEmpty()) {
             HorizontalDivider()
             Text(
                 text = "Progress History",
@@ -941,197 +1049,4 @@ private fun ProgressEntry(entry: CaseProgress) {
             )
         }
     }
-}
-// ─── Medication card ──────────────────────────────────────────────────────────
-
-@Composable
-private fun MedicationCard(
-    medication: Medication,
-    onDiscontinueClick: (() -> Unit)? = null
-) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(medication.name, style = MaterialTheme.typography.titleMedium)
-                if (onDiscontinueClick != null) {
-                    TextButton(onClick = onDiscontinueClick) { Text("Discontinue") }
-                }
-            }
-            Text(
-                text = "${medication.dosage} • ${medication.frequency}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!medication.scheduled_times.isNullOrEmpty()) {
-                Text(
-                    text = medication.scheduled_times.joinToString(" • "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(
-                text = buildString {
-                    append(medication.start_date)
-                    if (!medication.end_date.isNullOrBlank()) append(" → ${medication.end_date}")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!medication.special_instructions.isNullOrBlank()) {
-                Text(
-                    text = medication.special_instructions,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-// ─── Add medication dialog ────────────────────────────────────────────────────
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AddMedicationDialog(
-    caseId: String,
-    onDismiss: () -> Unit,
-    onSuccess: () -> Unit
-) {
-    val frequencyOptions = listOf(
-        "Once Daily", "Twice Daily", "Three Times Daily", "Four Times Daily", "As Needed"
-    )
-    var name by remember { mutableStateOf("") }
-    var dosage by remember { mutableStateOf("") }
-    var frequency by remember { mutableStateOf(frequencyOptions.first()) }
-    var startDate by remember { mutableStateOf("") }
-    var endDate by remember { mutableStateOf("") }
-    var specialInstructions by remember { mutableStateOf("") }
-    var frequencyExpanded by remember { mutableStateOf(false) }
-    var isSaving by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    val coroutineScope = rememberCoroutineScope()
-
-    AlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        title = { Text("Add Medication") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Medication name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = dosage,
-                    onValueChange = { dosage = it },
-                    label = { Text("Dosage (e.g. 250mg)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                ExposedDropdownMenuBox(
-                    expanded = frequencyExpanded,
-                    onExpandedChange = { frequencyExpanded = !frequencyExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = frequency,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Frequency") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(frequencyExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = frequencyExpanded,
-                        onDismissRequest = { frequencyExpanded = false }
-                    ) {
-                        frequencyOptions.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option) },
-                                onClick = { frequency = option; frequencyExpanded = false }
-                            )
-                        }
-                    }
-                }
-                DatePickerField(
-                    value = startDate,
-                    label = "Start Date",
-                    onValueChange = { startDate = it }
-                )
-
-                DatePickerField(
-                    value = endDate,
-                    label = "End Date (Optional)",
-                    onValueChange = { endDate = it }
-                )
-                OutlinedTextField(
-                    value = specialInstructions,
-                    onValueChange = { specialInstructions = it },
-                    label = { Text("Special instructions (optional)") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage!!,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !isSaving && name.isNotBlank() && dosage.isNotBlank() && startDate.isNotBlank(),
-                onClick = {
-                    if (isSaving) return@TextButton
-                    if (endDate.isNotBlank() && endDate < startDate) {
-                        errorMessage = "End date must be on or after the start date."
-                        return@TextButton
-                    }
-                    isSaving = true
-                    errorMessage = null
-                    coroutineScope.launch {
-                        try {
-                        val result = GetMedicationData.addMedication(
-                            Medication(
-                                case_id = caseId,
-                                name = name.trim(),
-                                dosage = dosage.trim(),
-                                frequency = frequency,
-                                start_date = startDate.trim(),
-                                end_date = endDate.trim().ifBlank { null },
-                                special_instructions = specialInstructions.trim().ifBlank { null }
-                            )
-                        )
-                            if (result != null) onSuccess()
-                            else errorMessage = "Unable to confirm the prescription. Check the case before retrying."
-                        } finally {
-                            isSaving = false
-                        }
-                    }
-                }
-            ) {
-                if (isSaving) SubmissionProgress("Saving...")
-                else Text("Add")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
-        }
-    )
 }

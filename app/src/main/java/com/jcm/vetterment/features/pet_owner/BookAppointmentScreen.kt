@@ -21,6 +21,8 @@ import com.jcm.vetterment.features.data_models.Profile
 import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.data_models.VetSchedule
 import com.jcm.vetterment.features.data_models.VetShifts
+import com.jcm.vetterment.supabase.DAILY_LIMIT_FULL_MESSAGE
+import com.jcm.vetterment.supabase.DailyLimitReachedException
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
@@ -50,6 +52,20 @@ fun BookAppointmentScreen(navController: NavController) {
     var onDuty by remember { mutableStateOf<List<Pair<Profile, VetSchedule>>>(emptyList()) }
     var isLoadingDuty by remember { mutableStateOf(false) }
     var onDutyError by remember { mutableStateOf(false) }
+
+    // Clinic-wide slots already taken on the chosen day (null = unknown)
+    var slotsTaken by remember { mutableStateOf<Int?>(null) }
+    var isLoadingSlots by remember { mutableStateOf(false) }
+    var slotsRefresh by remember { mutableStateOf(0) }
+
+    LaunchedEffect(date, slotsRefresh) {
+        slotsTaken = null
+        if (date.isBlank() || validateBookingDate(date.trim()) != null) return@LaunchedEffect
+        isLoadingSlots = true
+        slotsTaken = GetAppointmentData.getSlotsTaken(date.trim())
+        isLoadingSlots = false
+    }
+    val isDateFull = (slotsTaken ?: 0) >= GetAppointmentData.DAILY_BOOKING_LIMIT
 
     LaunchedEffect(date) {
         if (date.isBlank()) {
@@ -97,8 +113,14 @@ fun BookAppointmentScreen(navController: NavController) {
         onDuty = onDuty,
         isLoadingDuty = isLoadingDuty,
         onDutyError = onDutyError,
+        slotsTaken = slotsTaken,
+        isLoadingSlots = isLoadingSlots,
+        isDateFull = isDateFull,
         onPetSelect = { selectedPet = it },
-        onDateChange = { date = it },
+        onDateChange = {
+            date = it
+            if (errorMessage == DAILY_LIMIT_FULL_MESSAGE) errorMessage = ""
+        },
         onTypeChange = { appointmentType = it },
         onReasonChange = { reason = it },
         onBackClick = { if (!isSubmitting) navController.popBackStack() },
@@ -118,6 +140,10 @@ fun BookAppointmentScreen(navController: NavController) {
                 errorMessage = dateError
                 return@BookAppointmentContent
             }
+            if (isDateFull) {
+                errorMessage = DAILY_LIMIT_FULL_MESSAGE
+                return@BookAppointmentContent
+            }
             isSubmitting = true
             errorMessage = ""
             coroutineScope.launch {
@@ -133,16 +159,20 @@ fun BookAppointmentScreen(navController: NavController) {
                     )
                     val result = GetAppointmentData.createAppointment(appt)
                     if (result != null) {
-                        successMessage = "Appointment booked. The doctor?s fee is payable at the clinic."
+                        successMessage = "Appointment booked. The doctor’s fee is payable at the clinic."
                     } else {
-                        errorMessage = "Couldn?t book the appointment. Check your details and try again."
+                        errorMessage = "Couldn’t book the appointment. Check your details and try again."
                     }
+                } catch (_: DailyLimitReachedException) {
+                    // Someone else took the last slot first; refresh the count.
+                    errorMessage = DAILY_LIMIT_FULL_MESSAGE
+                    slotsRefresh++
                 } catch (_: IllegalArgumentException) {
                     errorMessage = "Choose tomorrow or a later date."
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     e.printStackTrace()
-                    errorMessage = "Couldn?t book the appointment. Try again."
+                    errorMessage = "Couldn’t book the appointment. Try again."
                 } finally {
                     isSubmitting = false
                 }
@@ -168,6 +198,9 @@ fun BookAppointmentContent(
     onDuty: List<Pair<Profile, VetSchedule>>,
     isLoadingDuty: Boolean,
     onDutyError: Boolean,
+    slotsTaken: Int?,
+    isLoadingSlots: Boolean,
+    isDateFull: Boolean,
     onPetSelect: (Pet) -> Unit,
     onDateChange: (String) -> Unit,
     onTypeChange: (String) -> Unit,
@@ -322,6 +355,14 @@ fun BookAppointmentContent(
                 minimumDate = ::earliestBookingDate
             )
 
+            // ── Daily slots (clinic-wide limit) ───────────────────────────
+            if (date.isNotBlank() && validateBookingDate(date) == null) {
+                SlotsCard(
+                    slotsTaken = slotsTaken,
+                    isLoading = isLoadingSlots,
+                    isFull = isDateFull
+                )
+            }
 
             // ── Veterinarians on duty (informational) ─────────────────────
             if (date.isNotBlank()) {
@@ -363,7 +404,7 @@ fun BookAppointmentContent(
             Button(
                 onClick = onSubmit,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !isSubmitting
+                enabled = !isSubmitting && !isDateFull
             ) {
                 if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book Appointment")
             }
@@ -374,6 +415,65 @@ fun BookAppointmentContent(
 }
 
 // ─── Functions ────────────────────────────────────────────────────────────────
+
+@Composable
+private fun SlotsCard(
+    slotsTaken: Int?,
+    isLoading: Boolean,
+    isFull: Boolean
+) {
+    val limit = GetAppointmentData.DAILY_BOOKING_LIMIT
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (isFull) MaterialTheme.colorScheme.errorContainer
+            else MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            when {
+                isLoading -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        "Checking available slots…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                slotsTaken == null -> Text(
+                    "Couldn't check available slots. The clinic accepts up to $limit bookings a day.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                else -> {
+                    Text(
+                        "${slotsTaken.coerceAtMost(limit)} of $limit slots taken",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isFull) MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onSurface
+                    )
+                    LinearProgressIndicator(
+                        progress = { (slotsTaken.toFloat() / limit).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isFull) {
+                        Text(
+                            "This day is full. Please pick another date.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun OnDutyCard(
@@ -410,7 +510,7 @@ private fun OnDutyCard(
                 }
                 isError -> {
                     Text(
-                        text = "Couldn?t load the duty roster. You can still book an appointment.",
+                        text = "Couldn’t load the duty roster. You can still book an appointment.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

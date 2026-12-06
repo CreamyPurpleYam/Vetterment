@@ -49,7 +49,7 @@
 - [ ] **Clinical access.** Restrict owner reads to the summaries and progress intended for sharing. Limit Clinical Staff writes to assigned work, since current case update and progress insert policies allow any clinical staff member. Keep the implementation focused on these access rules.
 - [ ] Replace owner-facing **Cases** labels with **Medical Records** or **Treatment Progress** where appropriate. Verify that consultation summaries and confinement or surgery timelines appear in the intended views.
 - [ ] Prevent partial saves and duplicate submissions. Confirm before discarding unsaved changes when users cancel or navigate back.
-- [ ] Keep owner editing of allergies and pre-existing conditions for their own pets. Label these fields as owner-reported and keep official diagnoses under veterinary control. Skip a separate veterinary approval process for owner reports. Verify cat and dog registration avatars.
+- [ ] Allergies and pre-existing conditions stay clinic-managed and read-only for owners (matches the current app). Verify cat and dog registration avatars.
 
 ## Historical documentation follow-up
 

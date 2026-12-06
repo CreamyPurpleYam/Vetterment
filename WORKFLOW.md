@@ -11,7 +11,7 @@ VETterment is an academic capstone demonstration based on PetHub workflows. Actu
 
 ## Owner-reported health information
 
-Owners may report and edit allergies and pre-existing conditions for their own pets. Label these entries as owner-reported and keep them separate from official diagnoses, which remain under veterinary control. Owner reports do not require a separate veterinary approval workflow. The rules for sharing clinical records and treatment updates still apply.
+Allergies and pre-existing conditions are clinic-managed. Owners see them on their pet's profile as read-only fields and cannot edit them; veterinary staff record them. Owners can still edit basic pet details. The rules for sharing clinical records and treatment updates still apply.
 
 ## Demo sequence
 
@@ -27,7 +27,8 @@ Owners may report and edit allergies and pre-existing conditions for their own p
 
 - Support owner-uploaded profile pictures with species-appropriate emoji defaults. Link directly to current treatment, ongoing medication, and upcoming follow-ups while retaining access to historical medical records.
 - Give each medical case its own details screen with patient information, attending veterinarian, clinical findings, diagnosis, observations, treatment plan, prescriptions, and applicable 3D visualization.
-- Case statuses are **Active**, **Completed**, and **Cancelled**. Consultation needs no treatment timeline. Confinement follows **Monitoring → Recovering → Ready for Pickup**. Surgery follows **Admitted → Waiting for Surgery → Surgery in Progress → Recovering → Ready for Pickup**. Record actual discharge separately from readiness for pickup.
+- Case statuses are **Active**, **Completed**, and **Cancelled**. Consultation needs no treatment timeline. Confinement follows **Confined → Recovery → Discharge (Ready for Pick-up)**. Surgery follows **Surgery → Recovery → Discharge (Ready for Pick-up)**. Only Confinement and Surgery cases are claimed by a veterinarian and advanced; other records have no timeline. Record actual discharge separately from readiness for pickup.
+- Prescriptions live in the `prescriptions` table (pet-level, optionally linked to a case) and replace the old `medications` table. Only Veterinarian and Head Veterinarian prescribe; Clinical Staff and owners view. Dose reminders are in-app alarms and never use the phone calendar.
 - Veterinarians may complete a case and schedule a linked follow-up. Create the follow-up case when the next examination begins. Show the previous case reference and a summary drawn from its existing clinical information. Preserve prior cases.
 
 ## 3D patient visualization

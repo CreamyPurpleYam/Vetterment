@@ -11,7 +11,7 @@ package com.jcm.vetterment.features.data_models
  *   Admin             -> "admin"          (system maintenance; seeded manually)
  *   Head Veterinarian -> "head_vet"       (clinic operations manager, highest staff role)
  *   Veterinarian      -> "vet"            (diagnoses and treats patients)
- *   Clinical Staff    -> "clinical_staff" (check-ins, case intake, notes, medications)
+ *   Clinical Staff    -> "clinical_staff" (check-ins, case intake, notes; views prescriptions)
  *   Pet Owner         -> "pet_owner"
  */
 object Roles {

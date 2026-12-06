@@ -4,7 +4,9 @@ import com.jcm.vetterment.features.data_models.Appointment
 import com.jcm.vetterment.features.data_models.Case
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
 import java.time.LocalDate
 
 internal fun earliestBookingDate(): LocalDate = LocalDate.parse(clinicDate()).plusDays(1)
@@ -15,7 +17,19 @@ internal fun validateBookingDate(date: String): String? {
     return if (visitDate < earliestBookingDate()) "Choose tomorrow or a later date." else null
 }
 
+/** Thrown when the database rejects a booking because the date already has 10 appointments. */
+class DailyLimitReachedException : Exception(DAILY_LIMIT_FULL_MESSAGE)
+
+const val DAILY_LIMIT_FULL_MESSAGE = "This day is now full, please pick another date."
+
+/** True when [e] is the daily-limit error raised by the appointments_daily_limit trigger. */
+internal fun isDailyLimitError(e: Throwable): Boolean =
+    e.message?.contains("DAILY_LIMIT_REACHED") == true
+
 object GetAppointmentData {
+    /** Clinic-wide cap on non-cancelled appointments per date. The database enforces it. */
+    const val DAILY_BOOKING_LIMIT = 10
+
     /** The three appointment options available to pet owners. */
     val APPOINTMENT_TYPES = listOf("CONSULTATION", "CONFINEMENT", "SURGERY")
 
@@ -43,6 +57,7 @@ object GetAppointmentData {
                 .insert(appointment.copy(appointment_type = normalizedType)) { select() }
                 .decodeSingle<Appointment>()
         } catch (e: Exception) {
+            if (isDailyLimitError(e)) throw DailyLimitReachedException()
             e.printStackTrace()
             null
         }
@@ -74,12 +89,32 @@ object GetAppointmentData {
                 .insert(followUp) { select() }
                 .decodeSingle<Appointment>()
         } catch (e: Exception) {
+            if (isDailyLimitError(e)) throw DailyLimitReachedException()
             e.printStackTrace()
             null
         }
     }
 
     // ─── Read ─────────────────────────────────────────────────────────────────
+
+    /**
+     * Non-cancelled appointments already booked on [date] (yyyy-MM-dd), clinic-wide.
+     * Uses an RPC because pet owners can only read their own appointments.
+     * Returns null when the count can't be loaded.
+     */
+    suspend fun getSlotsTaken(date: String): Int? {
+        if (date.isBlank()) return null
+        return try {
+            SupabaseClient.client.postgrest.rpc(
+                "appointment_slots_taken",
+                mapOf("p_date" to date.trim())
+            ).decodeAs<Int>()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.printStackTrace()
+            null
+        }
+    }
 
     suspend fun getAppointmentById(
         appointmentId: String
@@ -281,6 +316,18 @@ object GetAppointmentData {
 
         if (!linkCaseToAppointment(appointmentId, treatmentCase.id)) return null
         return treatmentCase
+    }
+
+    /**
+     * Links a visit case (a simple, no-timeline case such as a consultation)
+     * to its appointment and completes the appointment, since recording the
+     * visit closes it. Returns false if either write could not be confirmed.
+     */
+    suspend fun attachVisitCase(appointmentId: String, caseId: String?): Boolean {
+        val linked = linkCaseToAppointment(appointmentId, caseId)
+        val appointment = getAppointmentById(appointmentId) ?: return false
+        val completed = appointment.status == "COMPLETED" || completeAppointment(appointmentId)
+        return linked && completed
     }
 
     /** Links a treatment case to its appointment. Verified — 0-row updates return false. */

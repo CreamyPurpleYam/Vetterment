@@ -28,8 +28,11 @@ fun PatientsScreen(navController: NavController, initialStatus: String? = null) 
     var patients by remember { mutableStateOf<List<PatientListItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
+    var reloadKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        loading = true
+        error = ""
         try {
             patients = loadClinicalOverview().patients
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -61,7 +64,13 @@ fun PatientsScreen(navController: NavController, initialStatus: String? = null) 
             if (status != "All statuses") {
                 ListFilters(listOf("All statuses", status), status) { status = it }
             }
-            ListStatus(loading, error, filtered.isEmpty(), "No patients match these filters.")
+            val emptyText = when {
+                patients.isEmpty() -> "No patients are registered yet."
+                query.isBlank() && status == "All statuses" && section == "Active Patients" ->
+                    "No pets are in active care. Choose All Patients to see every registered pet."
+                else -> "No patients match these filters."
+            }
+            ListStatus(loading, error, filtered.isEmpty(), emptyText, onRetry = { reloadKey++ })
             if (!loading && error.isEmpty()) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filtered.take(visible), key = { it.pet_id }) { patient ->

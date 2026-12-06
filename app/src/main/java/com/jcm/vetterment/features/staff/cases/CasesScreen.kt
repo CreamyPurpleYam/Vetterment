@@ -24,6 +24,8 @@ import com.jcm.vetterment.navigation.CaseRoutes
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -43,7 +45,7 @@ fun CasesScreen(navController: NavController) {
             currentRole = GetProfileData.getCurrentRole()
 
             val fetchedCases = GetCaseData.getAllCases()
-            cases = GetCaseData.getAllCases()
+            cases = fetchedCases
 
             pets = GetPetData.getPetsByIds(
                 cases.map { it.pet_id }.distinct()
@@ -99,17 +101,19 @@ fun CasesContent(
                 vets[record.assigned_vet_id]?.full_name)
     }
     var visible by remember(query, type) { mutableIntStateOf(25) }
+    // Same active rule as the pet profile: a discharged pet stays active until
+    // it is picked up; completed and cancelled cases are closed.
     val page = matching.sortedBy { record ->
         when {
-            record.current_status in listOf("COMPLETED", "DISCHARGED") -> 2
+            !record.isActiveMedicalCase() -> 2
             record.assigned_vet_id != null -> 1
             else -> 0
         }
     }.take(visible)
-    val activeCases = page.filter { it.current_status !in listOf("COMPLETED", "DISCHARGED") }
+    val activeCases = page.filter { it.isActiveMedicalCase() }
     val unassignedCases = activeCases.filter { it.assigned_vet_id == null }
     val assignedCases   = activeCases.filter { it.assigned_vet_id != null }
-    val completedCases = page.filter { it.current_status in listOf("COMPLETED", "DISCHARGED") }
+    val completedCases = page.filter { !it.isActiveMedicalCase() }
 
     CasesScaffold(
         isHeadVet = isHeadVet,
@@ -182,7 +186,7 @@ fun CasesContent(
                 }
 
                 if (completedCases.isNotEmpty()) {
-                    item { CaseSectionHeader(title = "Completed", count = completedCases.size) }
+                    item { CaseSectionHeader(title = "Closed", count = completedCases.size) }
                     items(completedCases) { case ->
                         CaseCard(
                             case = case,
@@ -292,14 +296,22 @@ fun CaseCard(
                 )
             }
 
-            StatusChip(status = case.current_status)
+            StatusChip(
+                status = case.current_status,
+                label = case.medicalCaseStatusLabel(),
+                closed = !case.isActiveMedicalCase()
+            )
         }
     }
 }
 
 @Composable
-fun StatusChip(status: String) {
-    val isCompleted = status in listOf("COMPLETED", "DISCHARGED")
+fun StatusChip(
+    status: String,
+    label: String = CaseStages.displayName(status),
+    closed: Boolean = status in listOf("COMPLETED", "DISCHARGED")
+) {
+    val isCompleted = closed
     val isQueued = status == "QUEUED"
     Surface(
         shape = MaterialTheme.shapes.small,
@@ -310,7 +322,7 @@ fun StatusChip(status: String) {
         }
     ) {
         Text(
-            text = CaseStages.displayName(status),
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             color = when {

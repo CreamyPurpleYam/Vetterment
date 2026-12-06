@@ -1,5 +1,9 @@
 package com.jcm.vetterment.supabase
 
+import com.jcm.vetterment.features.data_models.Case
+import com.jcm.vetterment.features.data_models.Profile
+import com.jcm.vetterment.features.data_models.Roles
+import com.jcm.vetterment.features.staff.cases.CaseStages
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -8,6 +12,8 @@ import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -29,7 +35,101 @@ internal data class PetBodyModel(
 @Serializable
 private data class CaseModelLink(val body_model_id: String)
 
+@Serializable
+private data class CaseModelLinkRow(val case_id: String, val body_model_id: String)
+
+/** A model that is linked to a case, with the case it is shown on. */
+internal data class LinkedBodyModel(val model: PetBodyModel, val caseId: String)
+
+/** A vet's marker on a case's 3D model. x/y/z are in the model file's own coordinates. */
+@Serializable
+internal data class CaseModelPin(
+    val id: String,
+    val case_id: String,
+    val body_model_id: String,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val label: String,
+    val color: String,
+    val note: String? = null,
+    val created_by: String,
+    val created_at: String,
+    val updated_at: String
+)
+
 internal object CaseVisualizationData {
+    /** Only Confinement and Surgery cases have a 3D model section. */
+    fun showsVisualization(case: Case): Boolean = CaseStages.hasTimeline(case.case_type)
+
+    /**
+     * Mirrors the server rule (assert_case_visualization_editor): only the vet who
+     * claimed this Confinement or Surgery case, with an active account, may change
+     * its model and pins. Head vets have no separate override.
+     */
+    fun canEdit(case: Case, profile: Profile?): Boolean =
+        profile != null &&
+            profile.role in Roles.VET_LEVEL_ROLES &&
+            profile.deactivated_at == null &&
+            showsVisualization(case) &&
+            case.assigned_vet_id == profile.id
+
+    /**
+     * The newest model of this pet that is linked to a case, for pet profiles.
+     * Unapplied generated versions are skipped, so every role sees the same model.
+     */
+    suspend fun linkedModel(petId: String): LinkedBodyModel? {
+        val models = reusableModels(petId)
+        if (models.isEmpty()) return null
+        val links = SupabaseClient.client.from("case_visualizations").select {
+            filter { isIn("body_model_id", models.map { it.id }) }
+        }.decodeList<CaseModelLinkRow>()
+        return models.firstNotNullOfOrNull { model ->
+            links.firstOrNull { it.body_model_id == model.id }?.let { LinkedBodyModel(model, it.case_id) }
+        }
+    }
+
+    suspend fun pins(caseId: String, modelId: String): List<CaseModelPin> =
+        SupabaseClient.client.from("case_model_pins").select {
+            filter {
+                eq("case_id", caseId)
+                eq("body_model_id", modelId)
+            }
+            order("created_at", Order.ASCENDING)
+        }.decodeList<CaseModelPin>()
+
+    /** Adds a pin ([pinId] null) or edits one. Returns the pin id. */
+    suspend fun savePin(
+        caseId: String,
+        x: Float,
+        y: Float,
+        z: Float,
+        label: String,
+        color: String,
+        note: String?,
+        pinId: String? = null
+    ): String = SupabaseClient.client.postgrest.rpc(
+        "save_case_model_pin",
+        buildJsonObject {
+            put("p_case_id", caseId)
+            put("p_x", x.toDouble())
+            put("p_y", y.toDouble())
+            put("p_z", z.toDouble())
+            put("p_label", label.trim())
+            put("p_color", color)
+            put("p_note", note?.trim()?.takeIf { it.isNotEmpty() })
+            put("p_pin_id", pinId)
+        }
+    ).decodeAs<String>()
+
+    suspend fun deletePin(pinId: String) {
+        val deleted = SupabaseClient.client.postgrest.rpc(
+            "delete_case_model_pin",
+            mapOf("p_pin_id" to pinId)
+        ).decodeAs<Boolean>()
+        check(deleted)
+    }
+
     suspend fun savedModel(caseId: String): PetBodyModel? {
         val modelId = SupabaseClient.client.from("case_visualizations").select {
             filter { eq("case_id", caseId) }

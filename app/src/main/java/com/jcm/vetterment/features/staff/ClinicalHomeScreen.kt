@@ -66,6 +66,7 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
                     item { OverviewCard("Registered patients", summary.patients.size) { navController.navigate(StaffRoutes.patientsByStatus("All Patients")) } }
                 }
             }
+            item { OutlinedButton(onClick = { navController.navigate(CaseRoutes.Cases) }) { Text("Medical cases") } }
             item { OutlinedButton(onClick = { showSchedule = true }) { Text("My schedule") } }
             if (head) {
                 item { OutlinedButton(onClick = { navController.navigate(HeadVetRoutes.StaffList) }) { Text("Employee roster") } }

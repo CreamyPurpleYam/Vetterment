@@ -46,15 +46,19 @@ fun ListFilters(options: List<String>, selected: String, onSelect: (String) -> U
 }
 
 @Composable
-fun ListStatus(loading: Boolean, error: String, empty: Boolean, emptyText: String) {
+fun ListStatus(loading: Boolean, error: String, empty: Boolean, emptyText: String, onRetry: (() -> Unit)? = null) {
     when {
         loading -> Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Text("Loading...", style = MaterialTheme.typography.bodyMedium)
         }
-        error.isNotBlank() -> Text(error, Modifier.padding(vertical = 8.dp),
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        error.isNotBlank() -> Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(error, Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            if (onRetry != null) TextButton(onClick = onRetry) { Text("Retry") }
+        }
         empty -> Text(emptyText, Modifier.padding(vertical = 8.dp),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

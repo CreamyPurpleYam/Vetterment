@@ -17,17 +17,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import com.jcm.vetterment.features.components.RequestReminderPermission
 import com.jcm.vetterment.features.data_models.Appointment
 import com.jcm.vetterment.features.data_models.Case
-import com.jcm.vetterment.features.data_models.Medication
+import com.jcm.vetterment.features.data_models.Prescription
+import com.jcm.vetterment.reminders.PrescriptionReminders
+import com.jcm.vetterment.supabase.PrescriptionSchedule
+import androidx.compose.ui.platform.LocalContext
 import com.jcm.vetterment.features.data_models.Pet
 import com.jcm.vetterment.features.data_models.Profile
+import com.jcm.vetterment.features.data_models.Vaccination
 import com.jcm.vetterment.navigation.PetOwnerRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
 import com.jcm.vetterment.supabase.GetCaseData
-import com.jcm.vetterment.supabase.GetMedicationData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.supabase.GetVaccinationData
+import com.jcm.vetterment.supabase.VaccineSchedule
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -37,9 +45,12 @@ fun PetOwner_Dashboard(navController: NavController) {
     var pets by remember { mutableStateOf<List<Pet>>(emptyList()) }
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
     var activeCases by remember { mutableStateOf<List<Pair<Case, Pet?>>>(emptyList()) }
+    var casesError by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf("") }
-    var medications by remember { mutableStateOf<List<Pair<Medication, Pet?>>>(emptyList()) }
+    var medications by remember { mutableStateOf<List<Pair<Prescription, Pet?>>>(emptyList()) }
+    val context = LocalContext.current
+    var vaccinationReminders by remember { mutableStateOf<List<Pair<Vaccination, Pet>>>(emptyList()) }
 
     LaunchedEffect(Unit) {
         isLoading = true
@@ -53,24 +64,45 @@ fun PetOwner_Dashboard(navController: NavController) {
                 pets = ownedPets
                 appointments = GetAppointmentData.getAppointmentsForOwner(currentProfile.id)
 
-                val cases = mutableListOf<Pair<Case, Pet?>>()
-                ownedPets.forEach { pet ->
-                    val petId = pet.id ?: return@forEach
-                    val petCases = GetCaseData.getCasesForPet(petId)
-                    petCases
-                        .filter { it.current_status !in listOf("COMPLETED", "CANCELLED", "DISCHARGED") }
-                        .forEach { case -> cases.add(case to pet) }
-                }
-                activeCases = cases
-
-                val allMedications = mutableListOf<Pair<Medication, Pet?>>()
-                activeCases.forEach { (case, pet) ->
-                    val caseMeds = GetMedicationData.getMedicationsForCase(case.id ?: return@forEach)
-                    caseMeds.filter { it.is_active }.forEach { med ->
-                        allMedications.add(med to pet)
+                // Cases load on their own so a failure shows a message here
+                // instead of hiding the whole dashboard or reading as "no cases".
+                casesError = ""
+                try {
+                    val cases = mutableListOf<Pair<Case, Pet?>>()
+                    ownedPets.forEach { pet ->
+                        val petId = pet.id ?: return@forEach
+                        GetCaseData.getCasesForPet(petId, reportFailure = true)
+                            .filter { it.isActiveMedicalCase() }
+                            .forEach { case -> cases.add(case to pet) }
                     }
+                    activeCases = cases
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    activeCases = emptyList()
+                    casesError = "Couldn't load your pets' treatment updates. Reopen this screen to try again."
                 }
-                medications = allMedications
+
+                // Today's medicines from prescriptions; also refreshes this phone's dose reminders.
+                val petsByIdForRx = ownedPets.mapNotNull { p -> p.id?.let { it to p } }.toMap()
+                // A failed load returns null and leaves the reminders armed.
+                val prescriptions = PrescriptionReminders.refresh(context, ownedPets).orEmpty()
+                medications = prescriptions
+                    .filter { PrescriptionSchedule.isActiveOn(it) }
+                    .sortedBy { PrescriptionSchedule.localTimes(it).firstOrNull() ?: java.time.LocalTime.MAX }
+                    .map { it to petsByIdForRx[it.pet_id] }
+
+                // Vaccination reminders: latest dose of each vaccine that is overdue or due soon
+                val petsById = ownedPets.mapNotNull { p -> p.id?.let { it to p } }.toMap()
+                val doses = GetVaccinationData.getVaccinationsForPets(petsById.keys.toList())
+                vaccinationReminders = doses
+                    .groupBy { it.pet_id }
+                    .flatMap { (petId, petDoses) ->
+                        val pet = petsById[petId] ?: return@flatMap emptyList()
+                        VaccineSchedule.reminders(petDoses).map { it to pet }
+                    }
+                    .sortedBy { it.first.next_due_date ?: "" }
             } else {
                 errorMessage = "Unable to load profile."
             }
@@ -86,6 +118,9 @@ fun PetOwner_Dashboard(navController: NavController) {
         .filter { it.status in listOf("PENDING", "CONFIRMED", "CHECKED_IN", "RESCHEDULED") }
         .sortedWith(compareBy({ it.appointment_date }, { it.appointment_time }))
 
+    // Medicine reminders are mandatory, so ask for notification permission on the owner's home screen.
+    RequestReminderPermission()
+
     PetOwnerDashboardContent(
         navController = navController,
         ownerName = profile?.full_name,
@@ -94,7 +129,9 @@ fun PetOwner_Dashboard(navController: NavController) {
         pets = pets,
         upcomingAppointments = upcomingAppointments,
         activeCases = activeCases,
-        medications = medications
+        casesError = casesError,
+        medications = medications,
+        vaccinationReminders = vaccinationReminders
     )
 }
 
@@ -109,7 +146,9 @@ fun PetOwnerDashboardContent(
     pets: List<Pet>,
     upcomingAppointments: List<Appointment>,
     activeCases: List<Pair<Case, Pet?>>,
-    medications: List<Pair<Medication, Pet?>>
+    casesError: String = "",
+    medications: List<Pair<Prescription, Pet?>>,
+    vaccinationReminders: List<Pair<Vaccination, Pet>> = emptyList()
 ) {
     PetOwnerScaffold(navController = navController) { innerPadding ->
         when {
@@ -163,8 +202,11 @@ fun PetOwnerDashboardContent(
                     }
 
                     // Active Treatment Progress Banner (Confinement / Surgery)
+                    if (casesError.isNotBlank()) {
+                        Text(casesError, color = MaterialTheme.colorScheme.error)
+                    }
                     val ongoingTreatments = activeCases.filter { (c, _) ->
-                        c.case_type in listOf("CONFINEMENT", "SURGERY") && c.current_status !in listOf("COMPLETED", "DISCHARGED")
+                        c.case_type in listOf("CONFINEMENT", "SURGERY")
                     }
                     if (ongoingTreatments.isNotEmpty()) {
                         ongoingTreatments.forEach { (c, pet) ->
@@ -197,7 +239,7 @@ fun PetOwnerDashboardContent(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Text(
-                                            text = "${c.case_type.lowercase().replaceFirstChar { it.uppercase() }} • Stage: ${c.current_status.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }}",
+                                            text = "${c.case_type.lowercase().replaceFirstChar { it.uppercase() }} • Stage: ${c.medicalCaseStatusLabel()}",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                         )
@@ -321,57 +363,83 @@ fun PetOwnerDashboardContent(
 
                     // Vaccination Reminders (Priority C)
                     DashboardSection(title = "Vaccination Reminders") {
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    modifier = Modifier.size(44.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                        if (vaccinationReminders.isEmpty()) {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text("\uD83D\uDC89", style = MaterialTheme.typography.titleMedium)
+                                    VaccinationReminderIcon()
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "No vaccinations due soon.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "A reminder will appear here ${VaccineSchedule.DUE_SOON_DAYS} days before a pet's vaccination is due.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Vaccination Reminder",
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "No upcoming vaccinations due.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "A reminder will appear here when a pet's vaccination is nearing its due date.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            }
+                        } else {
+                            vaccinationReminders.forEach { (dose, pet) ->
+                                ElevatedCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            pet.id?.let { navController.navigate(PetOwnerRoutes.petDetail(it)) }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VaccinationReminderIcon()
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${pet.name}: ${dose.vaccine_name}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Due ${VaccineSchedule.displayDate(dose.next_due_date)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        com.jcm.vetterment.features.components.VaccinationStatusBadge(
+                                            VaccineSchedule.statusOf(dose)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     // Today's Medications (Priority D)
-                    DashboardSection(title = "Today's Medications") {
+                    DashboardSection(title = "Today's Medicines") {
                         if (medications.isEmpty()) {
                             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text(
-                                        text = "No medications for today.",
+                                        text = "No medicines to give today.",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Tomorrow: No medications scheduled.",
+                                        text = "Medicines your veterinarian prescribes will show here with their times.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -384,7 +452,7 @@ fun PetOwnerDashboardContent(
                             }
                             if (medications.size > 3) {
                                 TextButton(onClick = { navController.navigate(PetOwnerRoutes.Medications) }) {
-                                    Text("See all ${medications.size} medications")
+                                    Text("See all ${medications.size} medicines")
                                 }
                             }
                         }
@@ -555,7 +623,7 @@ private fun DashboardAppointmentCard(
 
 @Composable
 private fun DashboardMedicationCard(
-    medication: Medication,
+    medication: Prescription,
     pet: Pet?
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -567,7 +635,7 @@ private fun DashboardMedicationCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                val timeLabel = medication.scheduled_times?.firstOrNull() ?: "Scheduled today"
+                val timeLabel = PrescriptionSchedule.timesLabel(medication)
                 Text(
                     text = timeLabel,
                     style = MaterialTheme.typography.labelMedium,
@@ -575,7 +643,7 @@ private fun DashboardMedicationCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${medication.name} (${medication.dosage})",
+                    text = "${medication.medicine_name} (${medication.dose})",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -593,6 +661,19 @@ private fun DashboardMedicationCard(
                     Text("\uD83D\uDC8A", style = MaterialTheme.typography.bodyMedium)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VaccinationReminderIcon() {
+    Surface(
+        modifier = Modifier.size(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text("\uD83D\uDC89", style = MaterialTheme.typography.titleMedium)
         }
     }
 }

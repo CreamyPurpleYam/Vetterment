@@ -14,11 +14,12 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.Pet
-import com.jcm.vetterment.features.staff.cases.CaseStages
 import com.jcm.vetterment.navigation.PetOwnerRoutes
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -80,18 +81,18 @@ fun PetOwnerCasesContent(
             matchesSearch(query, pet?.name, record.case_type, record.current_status, record.admission_date)
     }
     var visible by remember(query, type) { mutableIntStateOf(25) }
+    // Same active rule as the staff screens: a discharged pet stays active
+    // until it has been picked up.
     val page = filtered.sortedBy { (record, _) ->
-        when (record.current_status) {
-            "CANCELLED" -> 2
-            "COMPLETED", "DISCHARGED" -> 1
+        when {
+            record.current_status == "CANCELLED" -> 2
+            !record.isActiveMedicalCase() -> 1
             else -> 0
         }
     }.take(visible)
-    val activeCases = page.filter {
-        it.first.current_status !in listOf("COMPLETED", "DISCHARGED", "CANCELLED")
-    }
+    val activeCases = page.filter { it.first.isActiveMedicalCase() }
     val completedCases = page.filter {
-        it.first.current_status in listOf("COMPLETED", "DISCHARGED")
+        !it.first.isActiveMedicalCase() && it.first.current_status != "CANCELLED"
     }
     val cancelledCases = page.filter {
         it.first.current_status == "CANCELLED"
@@ -205,7 +206,7 @@ fun PetOwnerCaseCard(case: Case, pet: Pet?, onClick: () -> Unit) {
     RecordLinkCard(
         title = pet?.name ?: "Pet medical record",
         subtitle = "$type | $date",
-        status = CaseStages.displayName(case.current_status),
+        status = case.medicalCaseStatusLabel(),
         onClick = onClick
     )
 }

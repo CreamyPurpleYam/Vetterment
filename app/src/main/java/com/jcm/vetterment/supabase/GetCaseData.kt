@@ -2,11 +2,13 @@ package com.jcm.vetterment.supabase
 
 import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.CaseProgress
+import com.jcm.vetterment.features.data_models.VisitDetails
 import com.jcm.vetterment.features.staff.cases.CaseStages
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 
 internal fun Case.isActiveMedicalCase(): Boolean =
     current_status !in setOf("COMPLETED", "CANCELLED") &&
@@ -327,6 +329,117 @@ object GetCaseData {
             null
         }
     }
+
+    // ─── Visit records ───────────────────────────────────────────────────────
+    // Every visit is a case. Confinement and Surgery cases keep their timeline;
+    // any other visit (e.g. a consultation) is a simple case saved already
+    // COMPLETED: no timeline, no claiming, never "active care", and it never
+    // blocks creating another case. Vet / head vet only (enforced in SQL).
+
+    /** Thrown on save when the visit-details columns don't exist yet. */
+    class VisitDetailsNotSetUpException : Exception(
+        "Visit records aren't set up on the server yet. Run the case visit details SQL in Supabase first."
+    )
+
+    @Serializable
+    private data class VisitCaseInsert(
+        val pet_id: String,
+        val case_type: String,
+        val current_status: String,
+        val appointment_id: String? = null,
+        val assigned_vet_id: String,
+        val created_by: String,
+        val admission_date: String,
+        val weight_kg: Double? = null,
+        val temperature_c: Double? = null,
+        val heart_rate_bpm: Int? = null,
+        val respiratory_rate: Int? = null,
+        val chief_complaint: String? = null,
+        val exam_findings: String? = null,
+        val diagnosis: String? = null,
+        val treatment_plan: String? = null
+    )
+
+    /**
+     * Records a visit as a simple, already-completed case (no timeline).
+     * The signed-in vet is the attending vet. Returns the saved case, or null
+     * when the insert did not land.
+     */
+    suspend fun recordVisitCase(
+        petId: String,
+        caseType: String,
+        details: VisitDetails,
+        appointmentId: String? = null
+    ): Case? {
+        if (petId.isBlank()) return null
+        val normalizedType = caseType.trim().uppercase()
+        // Timeline cases are opened through check-in / Create Medical Case instead.
+        if (CaseStages.hasTimeline(normalizedType)) return null
+        val currentUser = SupabaseClient.client.auth.currentUserOrNull() ?: return null
+        return visitWrite {
+            SupabaseClient.client.from("cases").insert(
+                VisitCaseInsert(
+                    pet_id = petId,
+                    case_type = normalizedType,
+                    current_status = "COMPLETED",
+                    appointment_id = appointmentId,
+                    assigned_vet_id = currentUser.id,
+                    created_by = currentUser.id,
+                    admission_date = details.visitDate,
+                    weight_kg = details.weightKg,
+                    temperature_c = details.temperatureC,
+                    heart_rate_bpm = details.heartRateBpm,
+                    respiratory_rate = details.respiratoryRate,
+                    chief_complaint = details.chiefComplaint,
+                    exam_findings = details.examFindings,
+                    diagnosis = details.diagnosis,
+                    treatment_plan = details.plan
+                )
+            ) { select() }.decodeSingle<Case>()
+        }
+    }
+
+    /**
+     * Saves visit details on an existing case (any type). The visit date is
+     * written as admission_date only for simple visit cases, so a timeline
+     * case keeps its own admission date. Verified: a 0-row update returns null.
+     */
+    suspend fun updateVisitDetails(case: Case, details: VisitDetails): Case? {
+        val caseId = case.id ?: return null
+        val updates = buildMap<String, Any?> {
+            put("weight_kg", details.weightKg)
+            put("temperature_c", details.temperatureC)
+            put("heart_rate_bpm", details.heartRateBpm)
+            put("respiratory_rate", details.respiratoryRate)
+            put("chief_complaint", details.chiefComplaint)
+            put("exam_findings", details.examFindings)
+            put("diagnosis", details.diagnosis)
+            put("treatment_plan", details.plan)
+            if (!CaseStages.hasTimeline(case.case_type)) put("admission_date", details.visitDate)
+        }
+        return visitWrite {
+            SupabaseClient.client.from("cases").update(updates) {
+                filter { eq("id", caseId) }
+                select()
+            }.decodeList<Case>().firstOrNull()
+        }
+    }
+
+    private suspend fun <T> visitWrite(block: suspend () -> T?): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            val message = e.message.orEmpty()
+            // PGRST204: a visit column is missing because the SQL hasn't been run.
+            if (message.contains("PGRST204") ||
+                (message.contains("column", ignoreCase = true) &&
+                    listOf("weight_kg", "temperature_c", "chief_complaint", "exam_findings").any { message.contains(it) })
+            ) throw VisitDetailsNotSetUpException()
+            null
+        }
 
     // ─── Private helpers ─────────────────────────────────────────────────────
 

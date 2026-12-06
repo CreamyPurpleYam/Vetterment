@@ -23,6 +23,12 @@ import com.jcm.vetterment.supabase.ActiveMedicalCaseException
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.features.data_models.Roles
+import com.jcm.vetterment.features.staff.cases.CaseStages
+import com.jcm.vetterment.features.staff.patients.RecordVisitDialog
+import com.jcm.vetterment.features.staff.patients.saveVisit
+import com.jcm.vetterment.features.staff.patients.VISIT_SAVE_ERROR
+import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -41,8 +47,13 @@ fun AppointmentDetailScreen(
     var pendingAction by remember { mutableStateOf("") }
     var showCancelDialog by remember { mutableStateOf(false) }
     var cancelNotes by remember { mutableStateOf("") }
+    var clinicalRole by remember { mutableStateOf<String?>(null) }
+    var showVisitDialog by remember { mutableStateOf(false) }
+    var isSavingVisit by remember { mutableStateOf(false) }
+    var visitWriteError by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = isActioning || pendingAction.isNotBlank()) {}
+    BackHandler(enabled = isActioning || pendingAction.isNotBlank() || isSavingVisit) {}
 
     // Initial load
     LaunchedEffect(appointmentId) {
@@ -57,6 +68,7 @@ fun AppointmentDetailScreen(
             appointment = fetched
             pet = GetPetData.getPetById(fetched.pet_id)
             owner = GetProfileData.getProfileById(fetched.owner_id)
+            clinicalRole = GetProfileData.getCurrentRole()
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = "Unable to load appointment."
@@ -154,8 +166,53 @@ fun AppointmentDetailScreen(
         onCancelClick = { if (pendingAction.isBlank() && !isActioning) { actionError = ""; showCancelDialog = true } },
         onNoShowClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "NO_SHOW" },
         onCheckInClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "CHECK_IN" },
-        onOpenCaseClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "OPEN_CASE" }
+        onOpenCaseClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "OPEN_CASE" },
+        // Non-timeline visits (e.g. consultations): once the pet is at the clinic a vet
+        // records the visit, which saves a completed case and closes the appointment.
+        onRecordVisitClick = if (Roles.isVetLevel(clinicalRole) &&
+            appointment?.linked_case_id == null &&
+            appointment?.appointment_type?.let { CaseStages.hasTimeline(it) } == false &&
+            appointment?.status in listOf("CHECKED_IN", "COMPLETED")) {
+            { if (pendingAction.isBlank() && !isActioning) { visitWriteError = ""; showVisitDialog = true } }
+        } else null
     )
+
+    val visitAppointment = appointment
+    if (showVisitDialog && visitAppointment != null) {
+        RecordVisitDialog(
+            petName = pet?.name ?: "this patient",
+            isSaving = isSavingVisit,
+            writeError = visitWriteError,
+            onDismiss = { if (!isSavingVisit) { showVisitDialog = false; visitWriteError = "" } },
+            onSave = { record ->
+                if (isSavingVisit) return@RecordVisitDialog
+                isSavingVisit = true
+                visitWriteError = ""
+                scope.launch {
+                    try {
+                        val saved = saveVisit(
+                            petId = visitAppointment.pet_id,
+                            details = record,
+                            caseType = visitAppointment.appointment_type,
+                            appointmentId = appointmentId
+                        )
+                        showVisitDialog = false
+                        appointment = appointment?.copy(linked_case_id = saved.id, status = "COMPLETED")
+                        if (!GetAppointmentData.attachVisitCase(appointmentId, saved.id)) {
+                            actionError = "Visit saved, but the appointment could not be closed. Check its status."
+                        }
+                        saved.id?.let { navController.navigate(CaseRoutes.caseDetails(it)) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        visitWriteError = e.message ?: VISIT_SAVE_ERROR
+                    } finally {
+                        isSavingVisit = false
+                    }
+                }
+            }
+        )
+    }
 
     if (showCancelDialog) {
         AlertDialog(
@@ -208,7 +265,8 @@ fun AppointmentDetailContent(
     onCancelClick: () -> Unit,
     onNoShowClick: () -> Unit,
     onCheckInClick: () -> Unit,
-    onOpenCaseClick: () -> Unit
+    onOpenCaseClick: () -> Unit,
+    onRecordVisitClick: (() -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
@@ -259,7 +317,8 @@ fun AppointmentDetailContent(
                         onCancelClick = onCancelClick,
                         onNoShowClick = onNoShowClick,
                         onCheckInClick = onCheckInClick,
-                        onOpenCaseClick = onOpenCaseClick
+                        onOpenCaseClick = onOpenCaseClick,
+                        onRecordVisitClick = onRecordVisitClick
                     )
                 }
             }
@@ -278,7 +337,8 @@ private fun AppointmentDetailBody(
     onCancelClick: () -> Unit,
     onNoShowClick: () -> Unit,
     onCheckInClick: () -> Unit,
-    onOpenCaseClick: () -> Unit
+    onOpenCaseClick: () -> Unit,
+    onRecordVisitClick: (() -> Unit)?
 ) {
     Column(
         modifier = Modifier
@@ -359,6 +419,8 @@ private fun AppointmentDetailBody(
                 status = appointment.status,
                 canCreateCase = appointment.linked_case_id == null &&
                     appointment.appointment_type in listOf("CONFINEMENT", "SURGERY"),
+                hasCaseAction = appointment.linked_case_id != null ||
+                    appointment.appointment_type in listOf("CONFINEMENT", "SURGERY"),
                 isActioning = isActioning,
                 onConfirmClick = onConfirmClick,
                 onCancelClick = onCancelClick,
@@ -366,6 +428,17 @@ private fun AppointmentDetailBody(
                 onCheckInClick = onCheckInClick,
                 onOpenCaseClick = onOpenCaseClick
             )
+            onRecordVisitClick?.let { action ->
+                Button(onClick = action, modifier = Modifier.fillMaxWidth(), enabled = !isActioning) {
+                    Text("Record Visit")
+                }
+            }
+            // A completed appointment with a recorded visit opens its medical record.
+            if (appointment.status == "COMPLETED" && appointment.linked_case_id != null) {
+                OutlinedButton(onClick = onOpenCaseClick, modifier = Modifier.fillMaxWidth(), enabled = !isActioning) {
+                    Text("Open Medical Record")
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -376,6 +449,7 @@ private fun AppointmentDetailBody(
 private fun AppointmentActions(
     status: String,
     canCreateCase: Boolean,
+    hasCaseAction: Boolean = true,
     isActioning: Boolean,
     onConfirmClick: () -> Unit,
     onCancelClick: () -> Unit,
@@ -419,7 +493,13 @@ private fun AppointmentActions(
                     enabled = !isActioning
                 ) { Text("Cancel Appointment") }
             }
-            "CHECKED_IN" -> {
+            "CHECKED_IN" -> if (!hasCaseAction) {
+                Text(
+                    text = "Checked in. A veterinarian records the visit below, which closes this appointment.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
                 // Navigate to the already-linked case
                 Button(
                     onClick = onOpenCaseClick,

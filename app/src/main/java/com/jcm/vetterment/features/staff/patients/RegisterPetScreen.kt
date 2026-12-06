@@ -176,12 +176,12 @@ fun RegisterPetScreen(
                 }
             } else {
                 result.exceptionOrNull()?.printStackTrace()
-                submitError = "Couldn?t register the patient. Check the details and try again."
+                submitError = "Couldn’t register the patient. Check the details and try again."
             }
 
         } catch (e: Exception) {
             e.printStackTrace()
-            submitError = "Couldn?t register the patient. Check the details and try again."
+            submitError = "Couldn’t register the patient. Check the details and try again."
         } finally {
             isSubmitting = false
         }

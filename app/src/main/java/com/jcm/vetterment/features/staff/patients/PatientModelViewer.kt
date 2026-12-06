@@ -4,9 +4,14 @@ import com.jcm.vetterment.features.components.SubmissionProgress
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.ui.unit.dp
+import com.jcm.vetterment.supabase.CaseModelPin
 import com.jcm.vetterment.supabase.CaseVisualizationData
+import kotlinx.coroutines.launch
 import com.jcm.vetterment.supabase.ModelFileCache
 import com.jcm.vetterment.supabase.ModelStorageException
 import com.jcm.vetterment.supabase.PetBodyModel
@@ -18,7 +23,14 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.ViewConfiguration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
@@ -45,13 +57,19 @@ private fun now() = SystemClock.elapsedRealtime()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
+internal fun PatientModelViewer(
+    model: PetBodyModel,
+    caseId: String? = null,
+    canEditPins: Boolean = false,
+    onDismiss: () -> Unit
+) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val context = LocalContext.current
+        val scope = rememberCoroutineScope()
         val background = MaterialTheme.colorScheme.surface.toArgb()
         var attempt by remember(model.id) { mutableIntStateOf(0) }
         key(model.id, attempt) {
-            var stage by remember { mutableStateOf("Loading Model?") }
+            var stage by remember { mutableStateOf("Loading 3D model…") }
             var error by remember { mutableStateOf<String?>(null) }
             var mesh by remember { mutableStateOf<BodyMesh?>(null) }
             val start = remember { now() }
@@ -66,13 +84,13 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                         withContext(Dispatchers.Main.immediate) {
                             if (starting) {
                                 downloaded = true
-                                stage = "Loading Model?"
+                                stage = "Loading 3D model…"
                             } else {
                                 downloadMs = now() - downloadStart
                             }
                         }
                     }) { bytes ->
-                        withContext(Dispatchers.Main.immediate) { stage = "Loading Model?" }
+                        withContext(Dispatchers.Main.immediate) { stage = "Loading 3D model…" }
                         val parseStart = now()
                         try {
                             withContext(Dispatchers.Default) {
@@ -83,15 +101,15 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                             withContext(Dispatchers.Main.immediate) { parseMs += now() - parseStart }
                         }
                     }
-                    stage = "Loading Model?"
+                    stage = "Loading 3D model…"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ModelStorageException) {
                     Log.w(TIMING_TAG, "Model storage request failed with HTTP ${e.status}")
-                    error = "Couldn?t open the model. Tap Retry or sign in again."
+                    error = "Couldn’t open the model. Tap Retry or sign in again."
                 } catch (e: Exception) {
                     Log.w(TIMING_TAG, "Could not load saved model", e)
-                    error = "Couldn?t load the model. Check your connection and tap Retry."
+                    error = "Couldn’t load the model. Check your connection and tap Retry."
                 }
             }
             val modelView = mesh?.let { body ->
@@ -99,7 +117,7 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                     PatientModelView(context, background, body) { initMs, frameMs ->
                         if (initMs == null || frameMs == null) {
                             Log.w(TIMING_TAG, "Renderer failed before the first frame")
-                            error = "Couldn?t display the model. Tap Retry."
+                            error = "Couldn’t display the model. Tap Retry."
                         } else if (stage.isNotEmpty()) {
                             Log.i(TIMING_TAG, "source=${if (downloaded) "download" else "cache"} " +
                                 "download=${downloadMs}ms prepare=${parseMs}ms glInit=${initMs}ms " +
@@ -109,9 +127,75 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                     }
                 }
             }
+            // ── Pins: loaded for the case's current model; edited only by the claiming vet.
+            var pins by remember { mutableStateOf<List<CaseModelPin>>(emptyList()) }
+            var pinsError by remember { mutableStateOf("") }
+            var pinsRevision by remember { mutableIntStateOf(0) }
+            var selectedPinId by remember { mutableStateOf<String?>(null) }
+            var placing by remember { mutableStateOf(false) }
+            var placeMessage by remember { mutableStateOf("") }
+            var draftPoint by remember { mutableStateOf<FloatArray?>(null) }
+            var editingPin by remember { mutableStateOf<CaseModelPin?>(null) }
+            var detailsPin by remember { mutableStateOf<CaseModelPin?>(null) }
+            var deletingPin by remember { mutableStateOf<CaseModelPin?>(null) }
+            var pinBusy by remember { mutableStateOf(false) }
+            var pinDialogError by remember { mutableStateOf("") }
+            LaunchedEffect(caseId, pinsRevision) {
+                if (caseId == null) return@LaunchedEffect
+                try {
+                    pins = CaseVisualizationData.pins(caseId, model.id)
+                    pinsError = ""
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TIMING_TAG, "Could not load pins", e)
+                    pinsError = "Couldn’t load the marked spots. Close and reopen the model to try again."
+                }
+            }
+            LaunchedEffect(modelView, pins, selectedPinId) {
+                modelView?.showPins(pins.map { it.toPoint() }, selectedPinId)
+            }
+            SideEffect {
+                modelView?.placingPin = placing
+                modelView?.onTap = { result ->
+                    when (result) {
+                        is PinTap.OnSurface -> if (placing) {
+                            placing = false
+                            placeMessage = ""
+                            pinDialogError = ""
+                            draftPoint = result.point
+                        }
+                        is PinTap.OnPin -> pins.firstOrNull { it.id == result.id }?.let {
+                            selectedPinId = it.id
+                            detailsPin = it
+                        }
+                        PinTap.Miss -> if (placing) placeMessage = "That tap missed the model. Tap directly on the body."
+                    }
+                }
+            }
+
+            fun runPinWrite(operation: suspend () -> Unit) {
+                if (pinBusy || caseId == null) return
+                pinBusy = true
+                pinDialogError = ""
+                scope.launch {
+                    try {
+                        operation()
+                        pinsRevision++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TIMING_TAG, "Pin change failed", e)
+                        pinDialogError = pinErrorMessage(e)
+                    } finally {
+                        pinBusy = false
+                    }
+                }
+            }
+
             Scaffold(topBar = {
                 TopAppBar(
-                    title = { Text("3D patient visualization") },
+                    title = { Text("3D model") },
                     navigationIcon = { TextButton(onClick = onDismiss) { Text("Back") } },
                     actions = {
                         TextButton(onClick = { modelView?.resetCamera() },
@@ -121,7 +205,8 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                     }
                 )
             }) { padding ->
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+              Column(Modifier.fillMaxSize().padding(padding)) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (modelView != null && error == null) {
                         AndroidView(factory = { modelView }, modifier = Modifier.fillMaxSize())
                     }
@@ -134,9 +219,144 @@ internal fun PatientModelViewer(model: PetBodyModel, onDismiss: () -> Unit) {
                     } else if (stage.isNotEmpty()) {
                         Surface { Box(Modifier.padding(12.dp)) { SubmissionProgress(stage) } }
                     }
+                    // How to move the model; fades out after a few seconds.
+                    val shown = stage.isEmpty() && message == null && modelView != null
+                    var hint by remember { mutableStateOf(true) }
+                    LaunchedEffect(shown) { if (shown) { delay(4_000); hint = false } }
+                    FadingOverlay(shown && hint, Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) {
+                        Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = MaterialTheme.shapes.large) {
+                            Text("Drag to rotate · Pinch to zoom", color = MaterialTheme.colorScheme.inverseOnSurface,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                        }
+                    }
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        Text("Simplified illustration to help explain the vet’s findings. It is not a diagnosis.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                    }
+                    if (placing) {
+                        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(12.dp)) {
+                            Text(placeMessage.ifEmpty { "Tap the spot on the model where the finding is." },
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                        }
+                    }
                 }
+                if (caseId != null && modelView != null && error == null) {
+                    HorizontalDivider()
+                    Column(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Marked spots (${pins.size})", style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f))
+                            if (canEditPins) {
+                                if (placing) {
+                                    OutlinedButton(onClick = { placing = false; placeMessage = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Cancel")
+                                    }
+                                } else {
+                                    Button(enabled = stage.isEmpty() && !pinBusy,
+                                        onClick = { placing = true; selectedPinId = null }) {
+                                        Icon(Icons.Outlined.AddLocationAlt, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Add pin")
+                                    }
+                                }
+                            }
+                        }
+                        if (pinsError.isNotEmpty()) {
+                            Text(pinsError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                        PinList(
+                            pins = pins,
+                            selectedId = selectedPinId,
+                            canEdit = canEditPins,
+                            onSelect = { selectedPinId = if (selectedPinId == it.id) null else it.id },
+                            onEdit = { pinDialogError = ""; editingPin = it },
+                            onDelete = { pinDialogError = ""; deletingPin = it }
+                        )
+                    }
+                }
+              }
+            }
+
+            // ── Pin dialogs ───────────────────────────────────────────────
+            val draft = draftPoint
+            val editing = editingPin
+            if (caseId != null && canEditPins && (draft != null || editing != null)) {
+                PinEditorDialog(
+                    existing = editing,
+                    busy = pinBusy,
+                    error = pinDialogError,
+                    onSave = { label, color, note ->
+                        runPinWrite {
+                            val id = if (editing != null) {
+                                CaseVisualizationData.savePin(caseId, editing.x.toFloat(), editing.y.toFloat(),
+                                    editing.z.toFloat(), label, color, note, editing.id)
+                            } else {
+                                val point = checkNotNull(draft)
+                                CaseVisualizationData.savePin(caseId, point[0], point[1], point[2], label, color, note)
+                            }
+                            selectedPinId = id
+                            draftPoint = null
+                            editingPin = null
+                        }
+                    },
+                    onDismiss = { draftPoint = null; editingPin = null }
+                )
+            }
+            detailsPin?.let { pin ->
+                PinDetailsDialog(
+                    pin = pin,
+                    canEdit = canEditPins && caseId != null,
+                    onEdit = { detailsPin = null; pinDialogError = ""; editingPin = pin },
+                    onDelete = { detailsPin = null; pinDialogError = ""; deletingPin = pin },
+                    onDismiss = { detailsPin = null }
+                )
+            }
+            deletingPin?.let { pin ->
+                DeletePinDialog(
+                    pin = pin,
+                    busy = pinBusy,
+                    error = pinDialogError,
+                    onConfirm = {
+                        runPinWrite {
+                            CaseVisualizationData.deletePin(pin.id)
+                            if (selectedPinId == pin.id) selectedPinId = null
+                            deletingPin = null
+                        }
+                    },
+                    onDismiss = { deletingPin = null }
+                )
             }
         }
+    }
+}
+
+/** Fades [content] in and out (kept outside the Column/Box scopes of the viewer). */
+@Composable
+private fun FadingOverlay(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    AnimatedVisibility(visible, modifier = modifier, enter = fadeIn(), exit = fadeOut()) { content() }
+}
+
+/** Plain-language message for a failed pin change; technical detail goes to the log. */
+private fun pinErrorMessage(error: Exception): String {
+    val detail = error.message.orEmpty()
+    return when {
+        "claimed this case" in detail -> "Only the vet who claimed this case can change its pins."
+        "Add a 3D model" in detail || "current model" in detail ->
+            "This case’s 3D model was changed. Close and reopen it, then try again."
+        "deactivated" in detail -> "Your account is deactivated."
+        else -> "Couldn’t save the change. Check your connection and try again."
     }
 }
 
@@ -187,8 +407,45 @@ private class PatientModelView(
         requestRender()
     }
 
+    /** Set from Compose: whether the next tap places a pin, and who receives taps. */
+    var placingPin = false
+    var onTap: (PinTap) -> Unit = {}
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var tapCandidate = false
+
+    fun showPins(points: List<PinPoint>, selected: String?) {
+        queueEvent { modelRenderer.setPins(points, selected) }
+        requestRender()
+    }
+
+    private fun handleTap(x: Float, y: Float) {
+        val placing = placingPin
+        val radius = 28f * resources.displayMetrics.density
+        queueEvent {
+            val result = modelRenderer.tap(x, y, placing, radius)
+            post { onTap(result) }
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                tapCandidate = true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (kotlin.math.hypot(event.x - downX, event.y - downY) > touchSlop) tapCandidate = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tapCandidate = false
+            MotionEvent.ACTION_UP -> if (tapCandidate) {
+                tapCandidate = false
+                handleTap(event.x, event.y)
+            }
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
@@ -232,6 +489,29 @@ private class BodyRenderer(
     private val projection = FloatArray(16)
     private val view = FloatArray(16)
     private val mvp = FloatArray(16)
+    private val viewProjection = FloatArray(16)
+    private val pinMarkers = PinMarkers()
+    private var pins: List<PinPoint> = emptyList()
+    private var selectedPin: String? = null
+    private var viewWidth = 1
+    private var viewHeight = 1
+
+    // Pins and taps (GL thread only, via queueEvent).
+    fun setPins(points: List<PinPoint>, selected: String?) {
+        pins = points
+        selectedPin = selected
+    }
+
+    /** A tap at view pixels (x, y): a pin near it, else (in add mode) the surface point under it. */
+    fun tap(x: Float, y: Float, placing: Boolean, pinRadiusPx: Float): PinTap {
+        if (!placing) {
+            return pinAt(pins, mvp, x, y, viewWidth, viewHeight, pinRadiusPx)?.let(PinTap::OnPin) ?: PinTap.Miss
+        }
+        val ndcX = x / viewWidth * 2f - 1f
+        val ndcY = 1f - y / viewHeight * 2f
+        return pickMeshPoint(mvp, ndcX, ndcY, body.positions, body.indices, body.indexCount)
+            ?.let(PinTap::OnSurface) ?: PinTap.Miss
+    }
 
     fun resetCamera() {
         pitch = 12f
@@ -254,6 +534,7 @@ private class BodyRenderer(
         firstFrame = true
         try {
             program = createProgram()
+            pinMarkers.init()
             initializedAt = now()
         } catch (_: Exception) {
             program = 0
@@ -262,6 +543,8 @@ private class BodyRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewWidth = width.coerceAtLeast(1)
+        viewHeight = height.coerceAtLeast(1)
         aspect = width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1)
         GL.glViewport(0, 0, width, height)
     }
@@ -295,6 +578,9 @@ private class BodyRenderer(
         GL.glVertexAttribPointer(position, 3, GL.GL_FLOAT, false, 0, body.positions)
         GL.glVertexAttribPointer(normal, 3, GL.GL_FLOAT, false, 0, body.normals)
         GL.glDrawElements(GL.GL_TRIANGLES, body.indexCount, GL.GL_UNSIGNED_SHORT, body.indices)
+        GL.glDisableVertexAttribArray(normal)
+        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+        pinMarkers.draw(viewProjection, model, pins, body.radius * 0.03f, selectedPin)
         if (firstFrame) {
             firstFrame = false
             GL.glFinish()

@@ -11,6 +11,8 @@ import kotlinx.coroutines.coroutineScope
 internal const val CONFINED = "Confined"
 internal const val READY_FOR_PICKUP = "Ready for pickup"
 internal const val NO_ONGOING_CARE = "No ongoing care"
+internal const val EMERGENCY_CARE = "Emergency care"
+internal const val UNDER_CARE = "Under care"
 
 internal fun clinicDate(): String = LocalDate.now(ZoneId.of("Asia/Manila")).toString()
 
@@ -27,7 +29,8 @@ internal suspend fun loadClinicalOverview(): ClinicalOverview = coroutineScope {
         readClinicalRows<Appointment>("appointments")
             .sortedWith(compareBy({ it.appointment_date }, { it.appointment_time }))
     }
-    val medications = async { readClinicalRows<Medication>("medications") }
+    // Missing prescriptions table (SQL not run yet) reads as empty, not a failure.
+    val prescriptions = async { GetPrescriptionData.getAllPrescriptions() }
 
     val petRows = pets.await()
     val owners = petRows.map { it.owner_id }.distinct().chunked(50)
@@ -36,9 +39,10 @@ internal suspend fun loadClinicalOverview(): ClinicalOverview = coroutineScope {
         }
     val casesByPet = cases.await().groupBy { it.pet_id }
     val appointmentsByPet = appointments.await().groupBy { it.pet_id }
-    val ongoingMedicationCases = medications.await().filter {
-        it.is_active && it.start_date <= today && (it.end_date == null || it.end_date >= today)
-    }.mapTo(mutableSetOf()) { it.case_id }
+    val todayDate = LocalDate.parse(today)
+    val ongoingMedicationCases = prescriptions.await()
+        .filter { PrescriptionSchedule.isActiveOn(it, todayDate) }
+        .mapNotNullTo(mutableSetOf()) { it.case_id }
 
     val patients = petRows.mapNotNull { pet ->
         val id = pet.id ?: return@mapNotNull null
@@ -58,23 +62,30 @@ private fun activePatientStatus(
     appointments: List<Appointment>,
     ongoingMedicationCases: Set<String>,
     today: String
-): String = when {
-    cases.any { it.current_status == "DISCHARGED" && it.actual_discharge_date.isNullOrBlank() } ->
-        READY_FOR_PICKUP
-    cases.any { it.current_status == "SURGERY" } -> "In surgery"
-    cases.any { it.case_type == "SURGERY" && it.current_status == "PRE_OP" } -> "Preparing for surgery"
-    cases.any { it.current_status in setOf("CONFINED", "ADMISSION") ||
-        it.case_type == "CONFINEMENT" && it.current_status == "TREATMENT" } -> CONFINED
-    cases.any { it.current_status in setOf("RECOVERY", "RECOVERING") } -> "Recovering at clinic"
-    cases.any {
-        it.current_status in setOf("DISCHARGED", "COMPLETED") && it.id in ongoingMedicationCases
-    } -> "Recovering at home"
-    appointments.any {
-        it.appointment_type == "CONSULTATION" && it.appointment_date >= today &&
-            it.status in setOf("PENDING", "CONFIRMED", "RESCHEDULED") &&
-            it.notes?.startsWith("Follow-up checkup scheduled by the clinic", ignoreCase = true) == true
-    } -> "Follow-up consultation"
-    else -> NO_ONGOING_CARE
+): String {
+    // Same active rule as the pet profile (isActiveMedicalCase), so a pet with
+    // an open case never shows as "No ongoing care" here.
+    val active = cases.filter { it.isActiveMedicalCase() }
+    return when {
+        active.any { it.current_status == "DISCHARGED" } -> READY_FOR_PICKUP
+        active.any { it.current_status == "SURGERY" } -> "In surgery"
+        active.any { it.case_type == "SURGERY" && it.current_status == "PRE_OP" } -> "Preparing for surgery"
+        active.any { it.current_status in setOf("CONFINED", "ADMISSION") ||
+            it.case_type == "CONFINEMENT" && it.current_status == "TREATMENT" } -> CONFINED
+        active.any { it.current_status in setOf("RECOVERY", "RECOVERING") } -> "Recovering at clinic"
+        active.any { it.case_type == "EMERGENCY" } -> EMERGENCY_CARE
+        // Any other open case (older record types) still counts as active care.
+        active.isNotEmpty() -> UNDER_CARE
+        cases.any {
+            it.current_status in setOf("DISCHARGED", "COMPLETED") && it.id in ongoingMedicationCases
+        } -> "Recovering at home"
+        appointments.any {
+            it.appointment_type == "CONSULTATION" && it.appointment_date >= today &&
+                it.status in setOf("PENDING", "CONFIRMED", "RESCHEDULED") &&
+                it.notes?.startsWith("Follow-up checkup scheduled by the clinic", ignoreCase = true) == true
+        } -> "Follow-up consultation"
+        else -> NO_ONGOING_CARE
+    }
 }
 
 private suspend inline fun <reified T : Any> readClinicalRows(table: String): List<T> {

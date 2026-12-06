@@ -16,9 +16,10 @@ object CaseStages {
     )
 
     // ── Legacy timelines ─────────────────────────────────────────────────────
-    // Consultations no longer create treatment cases (summaries go to Medical
-    // Records), and the types below are no longer offered for new cases. These
-    // lists are kept only so historical rows still render correctly.
+    // Consultations are now recorded as simple visit cases saved COMPLETED
+    // (GetCaseData.recordVisitCase): no timeline, no claiming, no advancing.
+    // The types below are no longer offered as timeline cases. These lists
+    // are kept only so historical rows still render correctly.
     private val LEGACY_CONSULTATION = listOf(
         "QUEUED", "CALLED", "UNDER_EXAMINATION",
         "CONSULTATION", "COMPLETED"
@@ -43,6 +44,10 @@ object CaseStages {
         "QUEUED", "CALLED", "UNDER_EXAMINATION",
         "UNDER_TREATMENT", "COMPLETED"
     )
+
+    /** Only Confinement and Surgery records show a treatment timeline. */
+    fun hasTimeline(caseType: String): Boolean =
+        caseType.uppercase() in setOf("CONFINEMENT", "SURGERY")
 
     /** Case types that can still be created (walk-ins). */
     val CREATABLE_CASE_TYPES = listOf("CONFINEMENT", "SURGERY", "EMERGENCY")

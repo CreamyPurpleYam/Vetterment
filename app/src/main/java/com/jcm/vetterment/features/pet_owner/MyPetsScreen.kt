@@ -69,9 +69,16 @@ import com.jcm.vetterment.features.data_models.Appointment
 
 import com.jcm.vetterment.features.data_models.Case
 
-import com.jcm.vetterment.features.data_models.Medication
+import com.jcm.vetterment.features.data_models.Prescription
+import com.jcm.vetterment.features.components.OwnerPrescriptionsSection
+import com.jcm.vetterment.reminders.PrescriptionReminders
+import com.jcm.vetterment.supabase.PrescriptionSchedule
+import androidx.compose.ui.platform.LocalContext
 
 import com.jcm.vetterment.features.data_models.Pet
+import com.jcm.vetterment.features.data_models.Vaccination
+import com.jcm.vetterment.supabase.GetVaccinationData
+import com.jcm.vetterment.supabase.VaccineSchedule
 
 import com.jcm.vetterment.features.staff.cases.CaseStages
 
@@ -80,8 +87,8 @@ import com.jcm.vetterment.navigation.PetOwnerRoutes
 import com.jcm.vetterment.supabase.GetAppointmentData
 
 import com.jcm.vetterment.supabase.GetCaseData
+import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 
-import com.jcm.vetterment.supabase.GetMedicationData
 
 import com.jcm.vetterment.supabase.GetPetData
 
@@ -105,7 +112,8 @@ fun MyPetsScreen(navController: NavController) {
 
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
 
-    var medicationsByPetId by remember { mutableStateOf<Map<String, List<Medication>>>(emptyMap()) }
+    var medicationPetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val context = LocalContext.current
 
     var ownerId by remember { mutableStateOf("") }
 
@@ -154,37 +162,10 @@ fun MyPetsScreen(navController: NavController) {
 
 
 
-            val medsMap = mutableMapOf<String, List<Medication>>()
-
-            ownedPets.forEach { pet ->
-
-                val pId = pet.id ?: return@forEach
-
-                val cases = GetCaseData.getCasesForPet(pId)
-
-                val activeCases = cases.filter { it.current_status !in listOf("COMPLETED", "CANCELLED", "DISCHARGED") }
-
-                val petMeds = mutableListOf<Medication>()
-
-                activeCases.forEach { c ->
-
-                    c.id?.let { caseId ->
-
-                        petMeds.addAll(GetMedicationData.getMedicationsForCase(caseId).filter { it.is_active })
-
-                    }
-
-                }
-
-                if (petMeds.isNotEmpty()) {
-
-                    medsMap[pId] = petMeds
-
-                }
-
-            }
-
-            medicationsByPetId = medsMap
+            // Pets with a medicine to give today; also refreshes this phone's dose reminders.
+            // A failed load returns null and leaves the reminders armed.
+            val prescriptions = PrescriptionReminders.refresh(context, ownedPets).orEmpty()
+            medicationPetIds = prescriptions.filter { PrescriptionSchedule.isActiveOn(it) }.mapTo(mutableSetOf()) { it.pet_id }
 
         } catch (e: Exception) {
 
@@ -263,7 +244,7 @@ fun MyPetsScreen(navController: NavController) {
 
         upcomingPetIds = upcomingPetIds,
 
-        medicationPetIds = medicationsByPetId.keys,
+        medicationPetIds = medicationPetIds,
 
         isLoading = isLoading,
 
@@ -455,11 +436,16 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
 
     var pet by remember { mutableStateOf<Pet?>(null) }
 
-    var medications by remember { mutableStateOf<List<Medication>>(emptyList()) }
+    var prescriptions by remember { mutableStateOf<List<Prescription>>(emptyList()) }
+    var prescriptionVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var loadingPrescriptions by remember { mutableStateOf(true) }
+    var prescriptionError by remember { mutableStateOf("") }
+    val context = LocalContext.current
 
     var pastAppointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
 
     var cases by remember { mutableStateOf<List<Case>>(emptyList()) }
+    var casesError by remember { mutableStateOf("") }
 
     var isLoading by remember { mutableStateOf(true) }
 
@@ -473,6 +459,13 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
     var showRemoveDialog by remember { mutableStateOf(false) }
 
     var isRemoving by remember { mutableStateOf(false) }
+
+    var showRecordsSheet by remember { mutableStateOf(false) }
+
+    var vaccinations by remember { mutableStateOf<List<Vaccination>>(emptyList()) }
+    var vaccinationVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var vaccinationError by remember { mutableStateOf("") }
+    var showVaccinationHistory by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
 
@@ -498,22 +491,19 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
 
 
 
-            val petCases = GetCaseData.getCasesForPet(petId)
-            cases = petCases
-
-            val meds = mutableListOf<Medication>()
-
-            cases.forEach { c ->
-
-                c.id?.let { caseId ->
-
-                    meds.addAll(GetMedicationData.getMedicationsForCase(caseId))
-
-                }
-
+            // A case-load failure shows in the records sheet instead of
+            // reading as "No medical records yet."
+            casesError = ""
+            try {
+                cases = GetCaseData.getCasesForPet(petId, reportFailure = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printStackTrace()
+                cases = emptyList()
+                casesError = "Couldn't load medical records. Reopen this pet to try again."
             }
 
-            medications = meds
 
 
 
@@ -674,7 +664,13 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
 
         pet = pet,
 
-        medications = medications,
+        prescriptions = prescriptions,
+
+        prescriptionVetNames = prescriptionVetNames,
+
+        loadingPrescriptions = loadingPrescriptions,
+
+        prescriptionError = prescriptionError,
 
         appointments = pastAppointments,
 
@@ -690,15 +686,53 @@ fun PetOwnerPetDetailScreen(petId: String, navController: NavController) {
 
         onRemovePetClick = { showRemoveDialog = true },
 
-        onViewAllRecordsClick = {
-                navController.navigate(PetOwnerRoutes.Cases) {
-                    popUpTo(PetOwnerRoutes.Dashboard) { inclusive = false; saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            }
+        onViewAllRecordsClick = { showRecordsSheet = true },
+
+        onRecordClick = { type, id ->
+            navController.navigate(
+                if (type == "appointment") PetOwnerRoutes.appointmentDetail(id) else PetOwnerRoutes.caseDetail(id)
+            )
+        },
+
+        vaccinations = vaccinations,
+
+        vaccinationVetNames = vaccinationVetNames,
+
+        vaccinationError = vaccinationError,
+
+        onViewVaccinationHistoryClick = { showVaccinationHistory = true }
 
     )
+
+    // Full vaccination history pop-up — every recorded dose, newest first
+    if (showVaccinationHistory && pet != null) {
+
+        PetVaccinationHistorySheet(
+            pet = pet!!,
+            vaccinations = vaccinations,
+            vetNames = vaccinationVetNames,
+            onDismiss = { showVaccinationHistory = false }
+        )
+
+    }
+
+
+
+    // Medical records pop-up — only this pet's cases
+    if (showRecordsSheet && pet != null) {
+
+        PetMedicalRecordsSheet(
+            pet = pet!!,
+            cases = cases,
+            loadError = casesError,
+            onDismiss = { showRecordsSheet = false },
+            onCaseClick = { case ->
+                showRecordsSheet = false
+                case.id?.let { navController.navigate(PetOwnerRoutes.caseDetail(it)) }
+            }
+        )
+
+    }
 
 }
 
@@ -712,7 +746,13 @@ fun PetOwnerPetDetailContent(
 
     pet: Pet?,
 
-    medications: List<Medication>,
+    prescriptions: List<Prescription>,
+
+    prescriptionVetNames: Map<String, String> = emptyMap(),
+
+    loadingPrescriptions: Boolean = false,
+
+    prescriptionError: String = "",
 
     appointments: List<Appointment>,
 
@@ -728,7 +768,17 @@ fun PetOwnerPetDetailContent(
 
     onRemovePetClick: () -> Unit = {},
 
-    onViewAllRecordsClick: () -> Unit = {}
+    onViewAllRecordsClick: () -> Unit = {},
+
+    onRecordClick: (type: String, id: String) -> Unit = { _, _ -> },
+
+    vaccinations: List<Vaccination> = emptyList(),
+
+    vaccinationVetNames: Map<String, String> = emptyMap(),
+
+    vaccinationError: String = "",
+
+    onViewVaccinationHistoryClick: () -> Unit = {}
 
 ) {
 
@@ -784,7 +834,10 @@ fun PetOwnerPetDetailContent(
 
                     pet = pet,
 
-                    medications = medications,
+                    prescriptions = prescriptions,
+                    prescriptionVetNames = prescriptionVetNames,
+                    loadingPrescriptions = loadingPrescriptions,
+                    prescriptionError = prescriptionError,
 
                     appointments = appointments,
 
@@ -792,7 +845,12 @@ fun PetOwnerPetDetailContent(
 
                     onEditClick = onEditClick,
                     onRemovePetClick = onRemovePetClick,
-                    onViewAllRecordsClick = onViewAllRecordsClick
+                    onViewAllRecordsClick = onViewAllRecordsClick,
+                    onRecordClick = onRecordClick,
+                    vaccinations = vaccinations,
+                    vaccinationVetNames = vaccinationVetNames,
+                    vaccinationError = vaccinationError,
+                    onViewVaccinationHistoryClick = onViewVaccinationHistoryClick
 
                 )
 
@@ -812,7 +870,10 @@ private fun PetOwnerPetDetailBody(
 
     pet: Pet,
 
-    medications: List<Medication>,
+    prescriptions: List<Prescription>,
+    prescriptionVetNames: Map<String, String>,
+    loadingPrescriptions: Boolean,
+    prescriptionError: String,
 
     appointments: List<Appointment>,
 
@@ -822,15 +883,22 @@ private fun PetOwnerPetDetailBody(
 
     onRemovePetClick: () -> Unit = {},
 
-    onViewAllRecordsClick: () -> Unit
+    onViewAllRecordsClick: () -> Unit,
+
+    onRecordClick: (type: String, id: String) -> Unit,
+
+    vaccinations: List<Vaccination>,
+
+    vaccinationVetNames: Map<String, String>,
+
+    vaccinationError: String,
+
+    onViewVaccinationHistoryClick: () -> Unit
 
 ) {
 
-    val nextVaccination = findNextVaccination(cases, appointments)
-
     val recentActivity = findRecentHealthActivity(cases, appointments)
 
-    val todaysMedications = getTodaysMedications(medications)
 
     Column(
 
@@ -850,17 +918,30 @@ private fun PetOwnerPetDetailBody(
         PetDetailsCard(pet = pet, onEditClick = onEditClick)
         pet.id?.let { PatientModelPreview(it) }
 
-        // Section B: Next Vaccination
-        NextVaccinationCard(nextVaccination = nextVaccination)
-
-        // Section C: Recent Health Activity
-        RecentHealthActivityCard(
-            recentActivity = recentActivity,
-            onViewAllClick = onViewAllRecordsClick
+        // Section B: Vaccination Card
+        VaccinationCardSection(
+            pet = pet,
+            vaccinations = vaccinations,
+            vetNames = vaccinationVetNames,
+            errorMessage = vaccinationError,
+            onViewHistoryClick = onViewVaccinationHistoryClick
         )
 
-        // Section D: Medication Schedule (Today)
-        MedicationScheduleCard(todaysMedications = todaysMedications)
+        // Section C: Medical Records
+        RecentHealthActivityCard(
+            recentActivity = recentActivity,
+            onViewAllClick = onViewAllRecordsClick,
+            onRecordClick = onRecordClick
+        )
+
+        // Section D: Prescriptions — each medicine's schedule, with reminders
+        OwnerPrescriptionsSection(
+            pet = pet,
+            prescriptions = prescriptions,
+            vetNames = prescriptionVetNames,
+            isLoading = loadingPrescriptions,
+            errorMessage = prescriptionError
+        )
 
         // Remove pet (soft delete — records stay with the clinic)
         TextButton(
@@ -880,32 +961,6 @@ private fun PetOwnerPetDetailBody(
 
 // ─── Helper functions for data extraction ────────────────────────────────────
 
-private fun findNextVaccination(cases: List<Case>, appointments: List<Appointment>): Pair<String, String>? {
-    val vaccinationCases = cases
-        .filter { it.case_type == "VACCINATION" && it.current_status !in listOf("COMPLETED", "CANCELLED", "DISCHARGED") }
-        .sortedBy { it.created_at ?: "" }
-
-    if (vaccinationCases.isNotEmpty()) {
-        val nextCase = vaccinationCases.first()
-        val caseTitle = nextCase.case_type.lowercase().replaceFirstChar { it.uppercase() }
-        val linkedAppt = appointments.find { it.linked_case_id == nextCase.id }
-        val dueDate = linkedAppt?.appointment_date ?: nextCase.created_at?.take(10) ?: "Date not specified"
-        return Pair(caseTitle, dueDate)
-    }
-
-    val upcomingVaccAppointments = appointments
-        .filter { it.appointment_type == "VACCINATION" && it.status in listOf("PENDING", "CONFIRMED", "CHECKED_IN", "RESCHEDULED") }
-        .sortedBy { it.appointment_date }
-
-    if (upcomingVaccAppointments.isNotEmpty()) {
-        val appt = upcomingVaccAppointments.first()
-        val apptTitle = appt.appointment_type.lowercase().replaceFirstChar { it.uppercase() }
-        return Pair(apptTitle, appt.appointment_date)
-    }
-
-    return null
-}
-
 private fun findRecentHealthActivity(cases: List<Case>, appointments: List<Appointment>): List<HealthActivityItem> {
     val activities = mutableListOf<HealthActivityItem>()
 
@@ -918,7 +973,7 @@ private fun findRecentHealthActivity(cases: List<Case>, appointments: List<Appoi
         activities.add(HealthActivityItem(
             title = c.case_type.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() },
             date = c.created_at?.take(10) ?: "Date not available",
-            summary = CaseStages.displayName(c.current_status),
+            summary = c.medicalCaseStatusLabel(),
             type = "case",
             id = c.id
         ))
@@ -942,15 +997,6 @@ private fun findRecentHealthActivity(cases: List<Case>, appointments: List<Appoi
     return activities
         .sortedByDescending { it.date }
         .take(3)
-}
-
-private fun getTodaysMedications(medications: List<Medication>): List<Medication> {
-    val today = java.time.LocalDate.now().toString()
-    return medications.filter { med ->
-        med.is_active &&
-        med.start_date <= today &&
-        (med.end_date == null || med.end_date!! >= today)
-    }
 }
 
 private data class HealthActivityItem(
@@ -1055,76 +1101,50 @@ private fun PetDetailsCard(pet: Pet, onEditClick: () -> Unit) {
 }
 
 @Composable
-private fun NextVaccinationCard(nextVaccination: Pair<String, String>?) {
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    )) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    modifier = Modifier.size(40.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("💉", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Next Vaccination", style = MaterialTheme.typography.titleMedium)
-                    Text("Verified clinic record", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(12.dp))
-            nextVaccination?.let { (name, dueDate) ->
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column {
-                            Text(name, style = MaterialTheme.typography.titleSmall)
-                            Text("Due: $dueDate", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text("Upcoming", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
+private fun VaccinationCardSection(
+    pet: Pet,
+    vaccinations: List<Vaccination>,
+    vetNames: Map<String, String>,
+    errorMessage: String,
+    onViewHistoryClick: () -> Unit
+) {
+    val latest = remember(vaccinations) { VaccineSchedule.latestPerVaccine(vaccinations) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        VaccinationBookletHeader(pet)
+        when {
+            errorMessage.isNotBlank() -> Text(
+                errorMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+            latest.isEmpty() -> OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("No vaccination records yet", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Vaccination records are managed by clinic staff. Contact your veterinarian for scheduling.",
+                        "Vaccinations given at PetHub will appear here once the veterinarian records them.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            } ?: Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "No upcoming vaccinations",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "Your pet has no verified upcoming vaccinations at this time.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            }
+            else -> {
+                latest.forEach { dose ->
+                    VaccineSummaryCard(
+                        latestDose = dose,
+                        vetName = dose.administered_by?.let { vetNames[it] }
+                    )
+                }
+                OutlinedButton(onClick = onViewHistoryClick, modifier = Modifier.fillMaxWidth()) {
+                    Text("View full history (${vaccinations.size})")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HealthActivityItemCard(item: HealthActivityItem) {
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+private fun HealthActivityItemCard(item: HealthActivityItem, onClick: () -> Unit) {
+    OutlinedCard(onClick = onClick, enabled = item.id != null, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1153,7 +1173,8 @@ private fun HealthActivityItemCard(item: HealthActivityItem) {
 @Composable
 private fun RecentHealthActivityCard(
     recentActivity: List<HealthActivityItem>,
-    onViewAllClick: () -> Unit
+    onViewAllClick: () -> Unit,
+    onRecordClick: (type: String, id: String) -> Unit
 ) {
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -1175,7 +1196,7 @@ private fun RecentHealthActivityCard(
                         }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text("Recent Health Activity", style = MaterialTheme.typography.titleMedium)
+                    Text("Medical Records", style = MaterialTheme.typography.titleMedium)
                 }
                 TextButton(onClick = onViewAllClick) {
                     Text("View all")
@@ -1186,7 +1207,7 @@ private fun RecentHealthActivityCard(
             Spacer(modifier = Modifier.height(12.dp))
             if (recentActivity.isEmpty()) {
                 Text(
-                    "No recent health activity recorded.",
+                    "No medical records yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
@@ -1194,7 +1215,10 @@ private fun RecentHealthActivityCard(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     recentActivity.forEach { item ->
-                        HealthActivityItemCard(item = item)
+                        HealthActivityItemCard(
+                            item = item,
+                            onClick = { item.id?.let { onRecordClick(item.type, it) } }
+                        )
                     }
                 }
             }
@@ -1202,69 +1226,73 @@ private fun RecentHealthActivityCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MedicationItemCard(medication: Medication) {
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(medication.name, style = MaterialTheme.typography.titleSmall)
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("${medication.dosage} • ${medication.frequency}", style = MaterialTheme.typography.bodySmall)
-                medication.scheduled_times?.firstOrNull()?.let { time ->
-                    Text("Time: $time", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            medication.special_instructions?.takeIf { it.isNotBlank() }?.let { instructions ->
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = instructions,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
+private fun PetMedicalRecordsSheet(
+    pet: Pet,
+    cases: List<Case>,
+    loadError: String = "",
+    onDismiss: () -> Unit,
+    onCaseClick: (Case) -> Unit
+) {
+    val records = remember(cases) { cases.sortedByDescending { it.created_at ?: "" } }
 
-@Composable
-private fun MedicationScheduleCard(todaysMedications: List<Medication>) {
-    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    )) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    modifier = Modifier.size(40.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("💊", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text("Medication Schedule (Today)", style = MaterialTheme.typography.titleMedium)
-            }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text("${pet.name}'s Medical Records", style = MaterialTheme.typography.titleLarge)
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(12.dp))
-            if (todaysMedications.isEmpty()) {
+            if (records.isEmpty()) {
                 Text(
-                    "No medications scheduled for today",
+                    loadError.ifBlank { "No medical records yet." },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    color = if (loadError.isNotBlank()) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 32.dp)
                 )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    todaysMedications.forEach { med ->
-                        MedicationItemCard(medication = med)
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 32.dp)
+                ) {
+                    items(records) { case ->
+                        RecordLinkCard(
+                            title = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() },
+                            subtitle = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded",
+                            status = case.medicalCaseStatusLabel(),
+                            summary = case.diagnosis?.takeIf { it.isNotBlank() && !CaseStages.hasTimeline(case.case_type) },
+                            onClick = { onCaseClick(case) }
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PetVaccinationHistorySheet(
+    pet: Pet,
+    vaccinations: List<Vaccination>,
+    vetNames: Map<String, String>,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text("${pet.name}'s Vaccination History", style = MaterialTheme.typography.titleLarge)
+            Spacer(modifier = Modifier.height(12.dp))
+            VaccinationHistoryList(history = vaccinations, vetNames = vetNames)
         }
     }
 }
@@ -1960,14 +1988,17 @@ fun EditPetDialog(
                 DatePickerField(birthDate, "Birthdate", onValueChange = { birthDate = it },
                     allowPastDates = true, allowFutureDates = false, enabled = !isSaving)
 
+                // Weight is recorded by the vet at each visit, so owners see it read-only.
                 OutlinedTextField(
                     value = weightText,
 
-                    onValueChange = { weightText = it },
+                    onValueChange = {},
 
                     label = { Text("Weight (kg)") },
 
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    supportingText = { Text("Updated by the clinic at each visit") },
+
+                    readOnly = true,
 
                     singleLine = true,
 

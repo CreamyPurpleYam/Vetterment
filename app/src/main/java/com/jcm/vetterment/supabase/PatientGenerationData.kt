@@ -62,11 +62,12 @@ internal object PatientGenerationData {
             } catch (e: WorkflowRequestException) {
                 throw e
             } catch (_: IOException) {
-                throw WorkflowRequestException("Cannot reach the laptop. Start the worker and check the USB connection.")
+                throw WorkflowRequestException("Generation server not reachable. Make sure the clinic laptop is running and connected to this phone.")
             } finally {
                 connection.disconnect()
             }
         }
 }
 
-private class WorkflowRequestException(message: String) : IOException(message)
+/** A generation-server error whose message can be shown to the vet as-is. */
+internal class WorkflowRequestException(message: String) : IOException(message)
