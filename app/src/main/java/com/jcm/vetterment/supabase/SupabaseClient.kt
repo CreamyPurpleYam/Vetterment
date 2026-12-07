@@ -7,6 +7,7 @@ import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.functions.Functions
 
 object SupabaseClient {
     @Volatile
@@ -45,6 +46,7 @@ object SupabaseClient {
                     ) {
                         install(Auth)
                         install(Postgrest)
+                        install(Functions)
                     }
                 }
             }

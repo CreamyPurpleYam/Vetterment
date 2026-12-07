@@ -1,5 +1,7 @@
 package com.jcm.vetterment.features.staff
 
+import com.jcm.vetterment.features.components.DisplayFormat
+import com.jcm.vetterment.supabase.clinicDate
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +62,9 @@ fun StaffDashboardScreen(
     var currentRole by remember {
         mutableStateOf<String?>(null)
     }
+    var petsById by remember {
+        mutableStateOf<Map<String, Pet>>(emptyMap())
+    }
 
     // Defensive redirect: head-vet roles belong on the head-vet dashboard (covers a
     // restored back stack after process death landing here from the old vet chrome).
@@ -96,6 +101,14 @@ fun StaffDashboardScreen(
                 GetCaseData.getAllCases()
 
             activeCases = loadedCases.filter { it.isActiveMedicalCase() }
+
+            // Pet names for today's queue and the cases that need attention.
+            val today = clinicDate()
+            petsById = (loadedAppointments.filter { it.appointment_date == today }.map { it.pet_id } +
+                activeCases.map { it.pet_id })
+                .distinct()
+                .chunked(50)
+                .fold(emptyMap()) { rows, ids -> rows + GetPetData.getPetsByIds(ids) }
 
             // Recent activity
             val progressItems =
@@ -164,6 +177,8 @@ fun StaffDashboardScreen(
         patientList.size
     val todayAppointments =
         appointments.filter {
+            it.appointment_date == clinicDate()
+        }.filter {
             it.status == "PENDING" ||
                     it.status == "CONFIRMED" ||
                     it.status == "CHECKED_IN"
@@ -187,7 +202,8 @@ fun StaffDashboardScreen(
         totalPatients = patientCount,
         todayAppointments = todayAppointments,
         needsAttentionCases = needsAttention,
-        recentProgress = recentProgress
+        recentProgress = recentProgress,
+        petsById = petsById
     )
 }
 // ─── UI layer ─────────────────────────────────────────────────────────────────
@@ -204,7 +220,8 @@ fun StaffDashboardContent(
     totalPatients: Int,
     todayAppointments: List<Appointment>,
     needsAttentionCases: List<Case>,
-    recentProgress: List<Pair<CaseProgress, Pet?>>
+    recentProgress: List<Pair<CaseProgress, Pet?>>,
+    petsById: Map<String, Pet> = emptyMap()
 ) {
     StaffScaffold(
         navController = navController
@@ -266,12 +283,14 @@ fun StaffDashboardContent(
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
                                 title = "Patients",
-                                value = totalPatients.toString()
+                                value = totalPatients.toString(),
+                                onClick = { navController.navigate(StaffRoutes.Patients) }
                             )
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
                                 title = "Active Cases",
-                                value = activeCases.toString()
+                                value = activeCases.toString(),
+                                onClick = { navController.navigate(CaseRoutes.Cases) }
                             )
                         }
 
@@ -283,12 +302,14 @@ fun StaffDashboardContent(
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
                                 title = "Pending",
-                                value = pendingAppointments.toString()
+                                value = pendingAppointments.toString(),
+                                onClick = { navController.navigate(StaffRoutes.Appointments) }
                             )
                             DashboardStatCard(
                                 modifier = Modifier.weight(1f),
                                 title = "Checked In",
-                                value = checkedInAppointments.toString()
+                                value = checkedInAppointments.toString(),
+                                onClick = { navController.navigate(StaffRoutes.Appointments) }
                             )
                         }
 
@@ -297,7 +318,8 @@ fun StaffDashboardContent(
                         DashboardStatCard(
                             modifier = Modifier.fillMaxWidth(),
                             title = "Unclaimed Cases",
-                            value = unclaimedCases.toString()
+                            value = unclaimedCases.toString(),
+                            onClick = { navController.navigate(CaseRoutes.Cases) }
                         )
                     }
 
@@ -354,6 +376,7 @@ fun StaffDashboardContent(
                             needsAttentionCases.take(5).forEach {
                                 NeedsAttentionCard(
                                     case = it,
+                                    petName = petsById[it.pet_id]?.name,
                                     onClick = {
                                         it.id?.let { id ->
                                             navController.navigate(
@@ -372,13 +395,14 @@ fun StaffDashboardContent(
                     ) {
                         if (todayAppointments.isEmpty()) {
                             Text(
-                                text = "No active appointments.",
+                                text = "No appointments for today.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             todayAppointments.take(5).forEach {
                                 AppointmentCard(
                                     appointment = it,
+                                    petName = petsById[it.pet_id]?.name,
                                     onClick = {
                                         it.id?.let { id ->
                                             navController.navigate(
@@ -441,10 +465,12 @@ private fun DashboardSection(
 private fun DashboardStatCard(
     modifier: Modifier = Modifier,
     title: String,
-    value: String
+    value: String,
+    onClick: () -> Unit = {}
 ) {
     ElevatedCard(
-        modifier = modifier
+        modifier = modifier,
+        onClick = onClick
     ) {
         Column(
             modifier = Modifier
@@ -504,6 +530,7 @@ private fun QuickActionCard(
 @Composable
 private fun NeedsAttentionCard(
     case: Case,
+    petName: String? = null,
     onClick: () -> Unit
 ) {
     ElevatedCard(
@@ -519,9 +546,7 @@ private fun NeedsAttentionCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    text = case.case_type
-                        .lowercase()
-                        .replaceFirstChar { it.uppercase() },
+                    text = petName ?: "Patient",
                     style = MaterialTheme.typography.titleMedium
                 )
 
@@ -530,7 +555,8 @@ private fun NeedsAttentionCard(
                 )
 
                 Text(
-                    text = case.medicalCaseStatusLabel(),
+                    text = DisplayFormat.label(case.case_type) +
+                        if (case.assigned_vet_id == null) " • Waiting for a vet to claim" else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -592,7 +618,7 @@ private fun RecentActivityCard(
                     )
 
                     Text(
-                        text = it,
+                        text = DisplayFormat.dateTime(it),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

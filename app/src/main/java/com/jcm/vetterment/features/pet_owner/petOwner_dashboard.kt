@@ -201,6 +201,21 @@ fun PetOwnerDashboardContent(
                         }
                     }
 
+                    // Shortcuts to the all-pets records and prescriptions lists
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { navController.navigate(PetOwnerRoutes.Cases) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Medical Records") }
+                        FilledTonalButton(
+                            onClick = { navController.navigate(PetOwnerRoutes.Medications) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Prescriptions") }
+                    }
+
                     // Active Treatment Progress Banner (Confinement / Surgery)
                     if (casesError.isNotBlank()) {
                         Text(casesError, color = MaterialTheme.colorScheme.error)
@@ -244,7 +259,7 @@ fun PetOwnerDashboardContent(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                         )
                                         Text(
-                                            text = "Tap to view live treatment timeline →",
+                                            text = "Tap to view treatment progress →",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -268,7 +283,7 @@ fun PetOwnerDashboardContent(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Tap to view pet management",
+                                        text = "Tap to add your first pet",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -320,13 +335,13 @@ fun PetOwnerDashboardContent(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "No current appointments.",
+                                            text = "No upcoming appointments.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "Book now?",
+                                            text = "Book an appointment",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )

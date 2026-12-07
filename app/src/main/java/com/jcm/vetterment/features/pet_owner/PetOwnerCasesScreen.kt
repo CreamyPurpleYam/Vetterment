@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.jcm.vetterment.features.components.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
@@ -105,7 +106,12 @@ fun PetOwnerCasesContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Text("Medical Records", style = MaterialTheme.typography.headlineMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { navController.popBackStack() }) {
+                    Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                }
+                Text("Medical Records", style = MaterialTheme.typography.headlineMedium)
+            }
             ListSearch(query, { query = it }, "Search pet or record")
             ListFilters(listOf("All types") + casesWithPets.map { it.first.case_type }.distinct(), type) { type = it }
             Spacer(modifier = Modifier.height(12.dp))
@@ -202,7 +208,7 @@ private fun PetOwnerCaseSectionHeader(title: String, count: Int) {
 @Composable
 fun PetOwnerCaseCard(case: Case, pet: Pet?, onClick: () -> Unit) {
     val type = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() }
-    val date = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded"
+    val date = (case.admission_date ?: case.created_at)?.let { DisplayFormat.date(it) } ?: "Date not recorded"
     RecordLinkCard(
         title = pet?.name ?: "Pet medical record",
         subtitle = "$type | $date",

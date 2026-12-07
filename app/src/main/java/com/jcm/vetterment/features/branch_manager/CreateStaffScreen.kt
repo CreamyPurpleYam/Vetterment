@@ -126,7 +126,7 @@ fun CreateStaffScreen(navController: NavController) {
             title = { Text("Account Created") },
             text = {
                 Text(
-                    "Staff account for $createdName has been created successfully. " +
+                    "Employee account for $createdName has been created successfully. " +
                     "They can now log in with the provided credentials."
                 )
             },
@@ -171,7 +171,7 @@ fun CreateStaffContent(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Create Staff Account") },
+                title = { Text("Create Employee Account") },
                 navigationIcon = {
                     IconButton(onClick = onBackClick, enabled = !isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")

@@ -30,3 +30,13 @@ export function withCors(res: Response): Response {
   }
   return new Response(res.body, { status: res.status, headers });
 }
+
+/**
+ * JSON response with CORS headers. Errors use { error, code? }.
+ */
+export function jsonResponse(status: number, data: unknown): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}

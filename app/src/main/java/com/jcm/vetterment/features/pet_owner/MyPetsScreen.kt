@@ -363,7 +363,7 @@ fun MyPetsContent(
 
                         Text(
 
-                            text = "No pets listed yet, add now?",
+                            text = "No pets yet. Add your first pet to book appointments.",
 
                             style = MaterialTheme.typography.bodyLarge,
 
@@ -1152,7 +1152,7 @@ private fun HealthActivityItemCard(item: HealthActivityItem, onClick: () -> Unit
             ) {
                 Column {
                     Text(item.title, style = MaterialTheme.typography.titleSmall)
-                    Text(item.date, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(DisplayFormat.date(item.date), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
                     text = when (item.type) {
@@ -1260,7 +1260,7 @@ private fun PetMedicalRecordsSheet(
                     items(records) { case ->
                         RecordLinkCard(
                             title = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() },
-                            subtitle = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded",
+                            subtitle = (case.admission_date ?: case.created_at)?.let { DisplayFormat.date(it) } ?: "Date not recorded",
                             status = case.medicalCaseStatusLabel(),
                             summary = case.diagnosis?.takeIf { it.isNotBlank() && !CaseStages.hasTimeline(case.case_type) },
                             onClick = { onCaseClick(case) }

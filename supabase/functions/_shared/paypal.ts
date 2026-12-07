@@ -1,27 +1,56 @@
 /**
- * PayPal API client for Edge Functions.
- * Handles OAuth token, order creation, retrieval, and capture with idempotency.
+ * PayPal REST client for the booking-fee Edge Functions.
+ *
+ * Config (Supabase secrets, never in the Android app):
+ *   PAYPAL_ENV            'sandbox' (default) or 'live'
+ *   PAYPAL_CLIENT_ID      REST app client id for that environment
+ *   PAYPAL_CLIENT_SECRET  REST app secret for that environment
+ *   BOOKING_FEE_AMOUNT    booking fee charged through PayPal, default '1.00'
+ * Currency is always PHP.
  */
 
-const PAYPAL_API_BASE = (() => {
-  const env = Deno.env.get("PAYPAL_ENV")?.toLowerCase() ?? "sandbox";
-  return env === "live"
-    ? "https://api-m.paypal.com"
-    : "https://api-m.sandbox.paypal.com";
+export type PayPalEnvironment = "sandbox" | "live";
+
+export const PAYPAL_ENV: PayPalEnvironment =
+  Deno.env.get("PAYPAL_ENV")?.trim().toLowerCase() === "live" ? "live" : "sandbox";
+
+const PAYPAL_API_BASE = PAYPAL_ENV === "live"
+  ? "https://api-m.paypal.com"
+  : "https://api-m.sandbox.paypal.com";
+
+export const BOOKING_FEE_CURRENCY = "PHP";
+
+/** Booking fee as a PayPal amount string with two decimals, e.g. "1.00". */
+export const BOOKING_FEE_AMOUNT: string = (() => {
+  const raw = Deno.env.get("BOOKING_FEE_AMOUNT")?.trim() || "1.00";
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`Invalid BOOKING_FEE_AMOUNT: ${raw}`);
+  }
+  return value.toFixed(2);
 })();
 
-interface PayPalTokenResponse {
-  access_token: string;
-  token_type: string;
-  expires_in: number;
+/** True when a PayPal amount equals the configured booking fee. */
+export function isBookingFeeAmount(amount: { currency_code?: string; value?: string } | undefined): boolean {
+  return amount?.currency_code === BOOKING_FEE_CURRENCY &&
+    Number(amount?.value).toFixed(2) === BOOKING_FEE_AMOUNT;
+}
+
+/** Error carrying PayPal's HTTP status and first issue code (e.g. ORDER_ALREADY_CAPTURED). */
+export class PayPalApiError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+    readonly issue: string | null,
+  ) {
+    super(message);
+  }
 }
 
 let cachedToken: { token: string; expiresAt: number } | null = null;
 
-/**
- * Fetches or returns cached OAuth access token.
- */
-async function getAccessToken(): Promise<string> {
+/** OAuth client-credentials token, cached until a minute before expiry. */
+export async function getAccessToken(): Promise<string> {
   const now = Date.now();
   if (cachedToken && cachedToken.expiresAt > now + 60_000) {
     return cachedToken.token;
@@ -43,192 +72,127 @@ async function getAccessToken(): Promise<string> {
   });
 
   if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`PayPal token error ${resp.status}: ${text}`);
+    throw new Error(`PayPal token error ${resp.status}`);
   }
 
-  const data = (await resp.json()) as PayPalTokenResponse;
+  const data = await resp.json() as { access_token: string; expires_in: number };
   cachedToken = { token: data.access_token, expiresAt: now + data.expires_in * 1000 };
   return data.access_token;
 }
 
-export interface CreateOrderRequest {
-  intent: "CAPTURE";
-  purchase_units: Array<{
-    amount: { currency_code: "PHP"; value: "400.00" };
-    description?: string;
-    custom_id?: string; // our payment_attempt idempotency key
-  }>;
-  application_context?: {
-    return_url?: string;
-    cancel_url?: string;
-    brand_name?: string;
-    locale?: string;
-    landing_page?: "BILLING" | "LOGIN" | "NO_PREFERENCE";
-    shipping_preference?: "NO_SHIPPING";
-    user_action?: "PAY_NOW";
-  };
+interface PayPalAmount {
+  currency_code: string;
+  value: string;
+}
+
+interface PayPalCapture {
+  id: string;
+  status: string;
+  amount: PayPalAmount;
+  custom_id?: string;
 }
 
 export interface PayPalOrder {
   id: string;
   status: "CREATED" | "SAVED" | "APPROVED" | "VOIDED" | "COMPLETED" | "PAYER_ACTION_REQUIRED";
-  intent: string;
+  intent?: string;
+  payer?: { email_address?: string };
   purchase_units: Array<{
-    amount: { currency_code: string; value: string };
-    payee?: { merchant_id: string };
-    payments?: {
-      captures?: Array<{
-        id: string;
-        status: string;
-        amount: { currency_code: string; value: string };
-        final_capture: boolean;
-      }>;
-    };
+    amount?: PayPalAmount;
+    custom_id?: string;
+    payments?: { captures?: PayPalCapture[] };
   }>;
-  links: Array<{ rel: string; href: string; method: string }>;
+  links?: Array<{ rel: string; href: string; method: string }>;
 }
 
-export interface CaptureResponse {
-  id: string;
-  status: string;
-  purchase_units: Array<{
-    payments: {
-      captures: Array<{
-        id: string;
-        status: string;
-        amount: { currency_code: string; value: string };
-        final_capture: boolean;
-      }>;
-    };
-  }>;
-}
-
-/**
- * Creates a PayPal order with idempotency via PayPal-Request-Id header.
- */
-export async function createPayPalOrder(
-  request: CreateOrderRequest,
-  paypalRequestId: string
+async function paypalRequest(
+  path: string,
+  init: { method: string; body?: unknown; requestId?: string },
 ): Promise<PayPalOrder> {
   const token = await getAccessToken();
-  const resp = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      "PayPal-Request-Id": paypalRequestId,
-      Prefer: "return=representation",
-    },
-    body: JSON.stringify(request),
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+    Prefer: "return=representation",
+  };
+  if (init.requestId) headers["PayPal-Request-Id"] = init.requestId;
+
+  const resp = await fetch(`${PAYPAL_API_BASE}${path}`, {
+    method: init.method,
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
 
   if (!resp.ok) {
     const text = await resp.text();
-    // Check for specific idempotency conflict
-    if (resp.status === 422) {
-      try {
-        const err = JSON.parse(text);
-        if (err.details?.some((d: any) => d.issue === "DUPLICATE_REQUEST_ID")) {
-          throw new Error("IDEMPOTENCY_CONFLICT");
-        }
-      } catch {}
+    let issue: string | null = null;
+    try {
+      const err = JSON.parse(text);
+      issue = err?.details?.[0]?.issue ?? err?.name ?? null;
+    } catch {
+      // not JSON
     }
-    throw new Error(`PayPal create order failed ${resp.status}: ${text}`);
+    throw new PayPalApiError(`PayPal ${init.method} ${path} failed ${resp.status}`, resp.status, issue);
   }
-
-  return (await resp.json()) as PayPalOrder;
+  return await resp.json() as PayPalOrder;
 }
 
 /**
- * Retrieves a PayPal order by ID.
+ * Creates a CAPTURE order for the booking fee.
+ * [requestId] makes the call idempotent: PayPal returns the same order on retry.
  */
-export async function getPayPalOrder(orderId: string): Promise<PayPalOrder> {
-  const token = await getAccessToken();
-  const resp = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders/${orderId}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`PayPal get order failed ${resp.status}: ${text}`);
-  }
-  return (await resp.json()) as PayPalOrder;
-}
-
-/**
- * Captures a PayPal order with idempotency via PayPal-Request-Id header.
- * Returns the full capture response.
- */
-export async function capturePayPalOrder(
-  orderId: string,
-  paypalRequestId: string
-): Promise<CaptureResponse> {
-  const token = await getAccessToken();
-  const resp = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders/${orderId}/capture`, {
+export function createBookingFeeOrder(params: {
+  appointmentId: string;
+  requestId: string;
+  returnUrl: string;
+  cancelUrl: string;
+}): Promise<PayPalOrder> {
+  return paypalRequest("/v2/checkout/orders", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      "PayPal-Request-Id": paypalRequestId,
-      Prefer: "return=representation",
+    requestId: params.requestId,
+    body: {
+      intent: "CAPTURE",
+      purchase_units: [{
+        reference_id: params.appointmentId,
+        custom_id: params.appointmentId,
+        description: "VETterment booking fee",
+        amount: { currency_code: BOOKING_FEE_CURRENCY, value: BOOKING_FEE_AMOUNT },
+      }],
+      payment_source: {
+        paypal: {
+          experience_context: {
+            brand_name: "VETterment",
+            shipping_preference: "NO_SHIPPING",
+            user_action: "PAY_NOW",
+            return_url: params.returnUrl,
+            cancel_url: params.cancelUrl,
+          },
+        },
+      },
     },
   });
-
-  if (!resp.ok) {
-    const text = await resp.text();
-    // Some idempotency conflicts may return 422
-    if (resp.status === 422) {
-      try {
-        const err = JSON.parse(text);
-        if (err.details?.some((d: any) => d.issue === "DUPLICATE_REQUEST_ID")) {
-          throw new Error("IDEMPOTENCY_CONFLICT");
-        }
-      } catch {}
-    }
-    throw new Error(`PayPal capture failed ${resp.status}: ${text}`);
-  }
-
-  return (await resp.json()) as CaptureResponse;
 }
 
-/**
- * Extracts the approval URL from a PayPal order's links.
- */
+export function getPayPalOrder(orderId: string): Promise<PayPalOrder> {
+  return paypalRequest(`/v2/checkout/orders/${encodeURIComponent(orderId)}`, { method: "GET" });
+}
+
+/** Captures an approved order. Same [requestId] on retry returns the same result. */
+export function capturePayPalOrder(orderId: string, requestId: string): Promise<PayPalOrder> {
+  return paypalRequest(`/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
+    method: "POST",
+    requestId,
+    body: {},
+  });
+}
+
+/** Buyer approval link from an order ("payer-action" for payment_source orders). */
 export function getApprovalUrl(order: PayPalOrder): string | null {
-  const link = order.links.find((l) => l.rel === "approve" || l.rel === "payer-action");
+  const link = order.links?.find((l) => l.rel === "payer-action" || l.rel === "approve");
   return link?.href ?? null;
 }
 
-/**
- * Validates that a PayPal order matches our expected amount, currency, and intent.
- */
-export function validateOrderForCapture(order: PayPalOrder, expectedMerchantId?: string): void {
-  if (order.intent !== "CAPTURE") throw new Error("Order intent is not CAPTURE");
-  if (!["CREATED", "APPROVED"].includes(order.status)) {
-    throw new Error(`Order not capturable: ${order.status}`);
-  }
-  const pu = order.purchase_units[0];
-  if (!pu) throw new Error("Order has no purchase units");
-  if (pu.amount?.currency_code !== "PHP") throw new Error(`Currency mismatch: ${pu.amount?.currency_code}`);
-  if (Number(pu.amount?.value) !== 400.00) throw new Error(`Amount mismatch: ${pu.amount?.value}`);
-  if (expectedMerchantId && pu.payee?.merchant_id !== expectedMerchantId) {
-    throw new Error("Payee merchant ID mismatch");
-  }
-}
-
-/**
- * Validates a completed capture response.
- */
-export function validateCaptureResponse(captureResp: CaptureResponse): {
-  captureId: string;
-  amount: string;
-  currency: string;
-} {
-  const capture = captureResp.purchase_units?.[0]?.payments?.captures?.[0];
-  if (!capture) throw new Error("No capture in response");
-  if (capture.status !== "COMPLETED") throw new Error(`Capture not completed: ${capture.status}`);
-  if (capture.amount?.currency_code !== "PHP") throw new Error(`Capture currency mismatch: ${capture.amount?.currency_code}`);
-  if (Number(capture.amount?.value) !== 400.00) throw new Error(`Capture amount mismatch: ${capture.amount?.value}`);
-  return { captureId: capture.id, amount: capture.amount.value, currency: capture.amount.currency_code };
+/** The first capture of an order, if any. */
+export function firstCapture(order: PayPalOrder): PayPalCapture | null {
+  return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
 }

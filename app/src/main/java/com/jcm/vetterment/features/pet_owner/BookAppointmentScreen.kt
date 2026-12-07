@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +30,13 @@ import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.GetScheduleData
 import com.jcm.vetterment.supabase.earliestBookingDate
 import com.jcm.vetterment.supabase.validateBookingDate
+import com.jcm.vetterment.supabase.BOOKING_FEE_LABEL
+import com.jcm.vetterment.features.components.PayPalCheckoutResult
+import com.jcm.vetterment.features.components.formatHoldRemaining
+import com.jcm.vetterment.features.components.rememberHoldRemaining
+import com.jcm.vetterment.features.components.startPayPalCheckout
+import com.jcm.vetterment.navigation.PetOwnerRoutes
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
@@ -40,8 +48,32 @@ fun BookAppointmentScreen(navController: NavController) {
     var isLoadingPets by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
-    var successMessage by remember { mutableStateOf("") }
+    // Booking created and held for 15 minutes while the owner pays in PayPal.
+    var pendingBooking by remember { mutableStateOf<Appointment?>(null) }
+    var paymentMessage by remember { mutableStateOf("") }
+    var isOpeningPayPal by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    // Opens PayPal for the held booking (or goes straight to capture if already approved).
+    fun payForBooking(booking: Appointment) {
+        val id = booking.id ?: return
+        if (isOpeningPayPal) return
+        isOpeningPayPal = true
+        paymentMessage = ""
+        coroutineScope.launch {
+            try {
+                when (val r = startPayPalCheckout(context, id)) {
+                    PayPalCheckoutResult.Opened -> Unit
+                    is PayPalCheckoutResult.NeedsCapture ->
+                        navController.navigate(PetOwnerRoutes.paymentProcessing(r.orderId, false))
+                    is PayPalCheckoutResult.Failed -> paymentMessage = r.message
+                }
+            } finally {
+                isOpeningPayPal = false
+            }
+        }
+    }
 
     var selectedPet by remember { mutableStateOf<Pet?>(null) }
     var date by remember { mutableStateOf("") }
@@ -91,6 +123,8 @@ fun BookAppointmentScreen(navController: NavController) {
             val profile = GetProfileData.getCurrentProfile() ?: return@LaunchedEffect
             ownerId = profile.id
             pets = GetPetData.getPetsForOwner(profile.id)
+            // One pet: pick it so the owner doesn't have to.
+            if (selectedPet == null && pets.size == 1) selectedPet = pets.first()
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = "Unable to load your pets."
@@ -105,7 +139,15 @@ fun BookAppointmentScreen(navController: NavController) {
         isLoadingPets = isLoadingPets,
         isSubmitting = isSubmitting,
         errorMessage = errorMessage,
-        successMessage = successMessage,
+        pendingBooking = pendingBooking,
+        paymentMessage = paymentMessage,
+        isOpeningPayPal = isOpeningPayPal,
+        onPayNow = { pendingBooking?.let { payForBooking(it) } },
+        onViewAppointments = {
+            navController.navigate(PetOwnerRoutes.Appointments) {
+                popUpTo(PetOwnerRoutes.BookAppointment) { inclusive = true }
+            }
+        },
         selectedPet = selectedPet,
         date = date,
         appointmentType = appointmentType,
@@ -154,12 +196,15 @@ fun BookAppointmentScreen(navController: NavController) {
                         appointment_type = appointmentType,
                         appointment_date = date.trim(),
                         appointment_time = Appointment.DATE_ONLY_TIME,
-                        status = "CONFIRMED",
+                        // The database keeps owner bookings PENDING + UNPAID (15-min hold)
+                        // until the server verifies the PayPal payment.
+                        status = "PENDING",
                         reason = reason.trim().takeIf { it.isNotBlank() }
                     )
                     val result = GetAppointmentData.createAppointment(appt)
-                    if (result != null) {
-                        successMessage = "Appointment booked. The doctor’s fee is payable at the clinic."
+                    if (result?.id != null) {
+                        pendingBooking = result
+                        payForBooking(result)
                     } else {
                         errorMessage = "Couldn’t book the appointment. Check your details and try again."
                     }
@@ -190,7 +235,11 @@ fun BookAppointmentContent(
     isLoadingPets: Boolean,
     isSubmitting: Boolean,
     errorMessage: String,
-    successMessage: String,
+    pendingBooking: Appointment?,
+    paymentMessage: String,
+    isOpeningPayPal: Boolean,
+    onPayNow: () -> Unit,
+    onViewAppointments: () -> Unit,
     selectedPet: Pet?,
     date: String,
     appointmentType: String,
@@ -223,7 +272,7 @@ fun BookAppointmentContent(
         }
     ) { innerPadding ->
 
-        if (successMessage.isNotBlank()) {
+        if (pendingBooking != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -231,23 +280,13 @@ fun BookAppointmentContent(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "✓",
-                        style = MaterialTheme.typography.displayMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = successMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Button(onClick = onBackClick) {
-                        Text("Back to Appointments")
-                    }
-                }
+                AwaitingPaymentPanel(
+                    booking = pendingBooking,
+                    paymentMessage = paymentMessage,
+                    isOpeningPayPal = isOpeningPayPal,
+                    onPayNow = onPayNow,
+                    onViewAppointments = onViewAppointments
+                )
             }
             return@Scaffold
         }
@@ -262,15 +301,17 @@ fun BookAppointmentContent(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (errorMessage.isNotBlank()) {
-                Text(errorMessage, color = MaterialTheme.colorScheme.error)
-            }
-
             // ── Pet selector ──────────────────────────────────────────────
             Text("Select Pet", style = MaterialTheme.typography.labelLarge)
 
             if (isLoadingPets) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            } else if (pets.isEmpty()) {
+                Text(
+                    "You have no registered pets yet. Add your pet under My Pets first, then come back to book.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 ExposedDropdownMenuBox(
                     expanded = petMenuExpanded,
@@ -305,7 +346,7 @@ fun BookAppointmentContent(
                 }
             }
 
-            // ── Appointment Type (Fixed: Consultation) ────────────────────
+            // ── Appointment Type (Consultation, Confinement or Surgery) ──
             Text("Appointment Type", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GetAppointmentData.APPOINTMENT_TYPES.forEach { type ->
@@ -325,18 +366,28 @@ fun BookAppointmentContent(
                     containerColor = MaterialTheme.colorScheme.primaryContainer
                 )
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Text("Doctor's Fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("₱${GetAppointmentData.doctorFee(appointmentType)}",
-                            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Booking fee (PayPal)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(BOOKING_FEE_LABEL, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Doctor's fee, payable at clinic", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("₱${GetAppointmentData.doctorFee(appointmentType)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                     Text(
-                        "Payable at clinic",
+                        "Your slot is held for 15 minutes until the PayPal payment is completed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
@@ -401,12 +452,17 @@ fun BookAppointmentContent(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            // Shown next to the button so a failed submit is visible without scrolling up.
+            if (errorMessage.isNotBlank()) {
+                Text(errorMessage, color = MaterialTheme.colorScheme.error)
+            }
+
             Button(
                 onClick = onSubmit,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !isSubmitting && !isDateFull
             ) {
-                if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book Appointment")
+                if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book and pay with PayPal")
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -415,6 +471,48 @@ fun BookAppointmentContent(
 }
 
 // ─── Functions ────────────────────────────────────────────────────────────────
+
+/** Shown after booking: the slot is held while the owner pays in PayPal. */
+@Composable
+private fun AwaitingPaymentPanel(
+    booking: Appointment,
+    paymentMessage: String,
+    isOpeningPayPal: Boolean,
+    onPayNow: () -> Unit,
+    onViewAppointments: () -> Unit
+) {
+    val remaining = rememberHoldRemaining(booking)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Finish your payment in PayPal", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Booking fee $BOOKING_FEE_LABEL. Your appointment is confirmed once the payment is verified.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            if (remaining > 0) "Slot held for ${formatHoldRemaining(remaining)}"
+            else "The 15-minute payment window has ended.",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (remaining > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+        )
+        if (paymentMessage.isNotBlank()) {
+            Text(paymentMessage, color = MaterialTheme.colorScheme.error)
+        }
+        Button(
+            onClick = onPayNow,
+            enabled = remaining > 0 && !isOpeningPayPal,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (isOpeningPayPal) SubmissionProgress("Opening PayPal…") else Text("Open PayPal")
+        }
+        OutlinedButton(onClick = onViewAppointments, modifier = Modifier.fillMaxWidth()) {
+            Text("View appointments")
+        }
+    }
+}
 
 @Composable
 private fun SlotsCard(
@@ -488,7 +586,7 @@ private fun OnDutyCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Veterinarians on Duty — $date",
+                text = "Veterinarians on Duty — ${DisplayFormat.date(date)}",
                 style = MaterialTheme.typography.labelLarge
             )
             when {
@@ -547,7 +645,7 @@ private fun OnDutyCard(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "${schedule.start_time} – ${schedule.end_time}",
+                                    text = DisplayFormat.timeRange(schedule.start_time, schedule.end_time),
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

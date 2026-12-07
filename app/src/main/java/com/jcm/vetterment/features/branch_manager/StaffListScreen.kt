@@ -62,7 +62,7 @@ fun StaffListScreen(navController: NavController, admin: Boolean = false, initia
                 staff = GetProfileData.getAllStaff(reportFailure = true)
             } catch (e: Exception) {
                 e.printStackTrace()
-                errorMessage = "Unable to load staff."
+                errorMessage = "Unable to load employees."
             } finally {
                 isLoading = false
             }
@@ -217,7 +217,7 @@ fun StaffListContent(
         navController = navController,
         floatingActionButton = {
             if (admin) FloatingActionButton(onClick = onCreateClick) {
-                Icon(Icons.Default.Add, contentDescription = "Create staff account")
+                Icon(Icons.Default.Add, contentDescription = "Create employee account")
             }
         }
     ) { innerPadding ->
@@ -287,7 +287,7 @@ fun StaffListContent(
         AlertDialog(
             onDismissRequest = { if (!isEditing) onEditDismiss() },
             properties = submissionDialogProperties(isEditing),
-            title = { Text("Edit Staff") },
+            title = { Text("Edit Employee") },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -363,7 +363,7 @@ fun StaffListContent(
         AlertDialog(
             onDismissRequest = { if (!isDeactivating) onDeactivateDismiss() },
             properties = submissionDialogProperties(isDeactivating),
-            title = { Text("Deactivate Staff") },
+            title = { Text("Deactivate Employee") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (deactivateError.isNotBlank()) {
@@ -473,7 +473,7 @@ fun StaffCard(
                 if (canManage) IconButton(onClick = onEditClick) {
                     Icon(
                         imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit Staff",
+                        contentDescription = "Edit employee",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -481,7 +481,7 @@ fun StaffCard(
                     IconButton(onClick = onDeactivateClick) {
                         Icon(
                             imageVector = Icons.Default.Delete,
-                            contentDescription = "Deactivate Staff",
+                            contentDescription = "Deactivate employee",
                             tint = MaterialTheme.colorScheme.error
                         )
                     }

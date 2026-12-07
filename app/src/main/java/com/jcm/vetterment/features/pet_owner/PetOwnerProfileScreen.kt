@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -143,7 +144,7 @@ fun PetOwnerProfileContent(
 
                         profile.created_at?.let { createdAt ->
                             Text(
-                                text = "Member since ${createdAt.take(10)}",
+                                text = "Member since ${DisplayFormat.date(createdAt)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

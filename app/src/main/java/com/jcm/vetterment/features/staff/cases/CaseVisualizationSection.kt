@@ -20,6 +20,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.jcm.vetterment.features.components.SubmissionProgress
 import com.jcm.vetterment.features.components.submissionDialogProperties
 import com.jcm.vetterment.features.data_models.Case
+import com.jcm.vetterment.features.staff.patients.INLINE_MODEL_HEIGHT
+import com.jcm.vetterment.features.staff.patients.MODEL_HINT
+import com.jcm.vetterment.features.staff.patients.PatientModelScene
+import com.jcm.vetterment.features.staff.patients.PatientModelViewer
 import com.jcm.vetterment.features.staff.patients.validatePatientGlb
 import com.jcm.vetterment.supabase.CaseVisualizationData
 import com.jcm.vetterment.supabase.PatientGenerationData
@@ -38,8 +42,11 @@ import java.time.format.DateTimeFormatter
 // The 3D patient model card on a medical case. One card, three states:
 //   no model     → explanation, "Create 3D model", or reuse the pet's saved model
 //   in progress  → progress of the guided Photo → Check → Create flow
-//   model ready  → preview, "View in 3D", "Replace model"
-// Vets and Head Vets create and replace models (canManage). Clinical staff see
+//   model ready  → the interactive model right in the card (drag, pinch, tap an
+//                  organ or pin), optional full screen, "Replace model"
+// The vet who claimed the case creates and replaces models, pins and organ
+// highlights (canManage); any vet edits the shared organ descriptions
+// (canEditOrganInfo). Clinical staff see
 // the card read-only (showWhenEmpty), and owners only see it once a model is on
 // their pet's case. A newly generated model is applied to the case
 // automatically; the vet can try again if it isn't right.
@@ -53,7 +60,8 @@ internal fun CaseVisualizationSection(
     petName: String? = null,
     showWhenEmpty: Boolean = canManage,
     ownerView: Boolean = false,
-    readOnlyHint: String? = null
+    readOnlyHint: String? = null,
+    canEditOrganInfo: Boolean = false
 ) {
     val caseId = case.id ?: return
     // Only Confinement and Surgery cases have a 3D model (the save RPC enforces this too).
@@ -76,7 +84,7 @@ internal fun CaseVisualizationSection(
     var showOptions by remember(caseId) { mutableStateOf(false) }
     var flow by remember(caseId) { mutableStateOf<GenerationStart?>(null) }
     var progress by remember(caseId) { mutableStateOf<PatientGenerationStatus?>(null) }
-    var pinCount by remember(caseId) { mutableIntStateOf(0) }
+    var fullScreen by remember(caseId) { mutableStateOf(false) }
     var refresh by remember(caseId) { mutableIntStateOf(0) }
     val busy = applying.isNotEmpty()
 
@@ -121,12 +129,6 @@ internal fun CaseVisualizationSection(
         } finally {
             loading = false
         }
-    }
-
-    // Number of marked spots on the current model, shown on the card.
-    LaunchedEffect(saved?.id, refresh) {
-        val current = saved ?: return@LaunchedEffect
-        pinCount = runCatching { CaseVisualizationData.pins(caseId, current.id).size }.getOrDefault(pinCount)
     }
 
     // Apply a newly generated model to the case automatically (no manual "Apply" step).
@@ -207,22 +209,37 @@ internal fun CaseVisualizationSection(
                     Text(
                         when {
                             ownerView -> "Your veterinarian prepared this simplified 3D model to help explain $name’s condition. " +
-                                "Open it to turn and zoom; coloured pins mark the spots your vet described."
-                            canManage -> "Created ${modelDate(model)}. Open it and tap “Add pin” to mark your findings for the owner."
-                            else -> "Created ${modelDate(model)}. Open it to see the spots the vet marked."
+                                "Organs in red are the ones your vet marked as affected; coloured pins mark spots your vet described."
+                            canManage -> "Created ${modelDate(model)}. Tap an organ to mark it as affected and add a note, " +
+                                "or tap “Add pin” to mark a spot. The owner sees both."
+                            else -> "Created ${modelDate(model)}. Organs in red were marked as affected by the vet. " +
+                                "Tap an organ or pin to read the notes."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (pinCount > 0) {
-                        Text(
-                            if (pinCount == 1) "1 marked spot" else "$pinCount marked spots",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    Text(MODEL_HINT, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    // Interactive right here; full screen is optional. Only one GL view at a time.
+                    if (!fullScreen) {
+                        key(model.id, thumbnailRevision) {
+                            PatientModelScene(
+                                model = model,
+                                caseId = caseId,
+                                canEditPins = canManage,
+                                canEditOrganInfo = canEditOrganInfo,
+                                fullScreen = false,
+                                modifier = Modifier.fillMaxWidth(),
+                                onOpenFullScreen = { fullScreen = true }
+                            )
+                        }
+                    } else {
+                        Box(Modifier.fillMaxWidth().height(INLINE_MODEL_HEIGHT), contentAlignment = Alignment.Center) {
+                            Text("Open in full screen", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        PatientModelViewer(model, caseId = caseId, canEditPins = canManage,
+                            canEditOrganInfo = canEditOrganInfo, onDismiss = { fullScreen = false; refresh++ })
                     }
-                    SavedModelPreview(model, thumbnailRevision, caseId = caseId, canEditPins = canManage,
-                        onViewerClosed = { refresh++ })
                     if (canManage) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (justGenerated) {

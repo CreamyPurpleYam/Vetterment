@@ -2,6 +2,10 @@ package com.jcm.vetterment.features.staff.appointments
 
 import com.jcm.vetterment.features.components.submissionDialogProperties
 import com.jcm.vetterment.features.components.SubmissionProgress
+import com.jcm.vetterment.features.components.DisplayFormat
+import com.jcm.vetterment.features.components.PaymentStatusChip
+import com.jcm.vetterment.supabase.AppointmentPayment
+import com.jcm.vetterment.supabase.PaymentRepository
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +44,7 @@ fun AppointmentDetailScreen(
     var appointment by remember { mutableStateOf<Appointment?>(null) }
     var pet by remember { mutableStateOf<Pet?>(null) }
     var owner by remember { mutableStateOf<Profile?>(null) }
+    var payment by remember { mutableStateOf<AppointmentPayment?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var isActioning by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
@@ -68,6 +73,9 @@ fun AppointmentDetailScreen(
             appointment = fetched
             pet = GetPetData.getPetById(fetched.pet_id)
             owner = GetProfileData.getProfileById(fetched.owner_id)
+            if (fetched.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
+                payment = PaymentRepository.getInstance().getLatestPayment(appointmentId)
+            }
             clinicalRole = GetProfileData.getCurrentRole()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -157,6 +165,7 @@ fun AppointmentDetailScreen(
         appointment = appointment,
         pet = pet,
         owner = owner,
+        payment = payment,
         isLoading = isLoading,
         isActioning = isActioning,
         errorMessage = errorMessage,
@@ -256,6 +265,7 @@ fun AppointmentDetailContent(
     appointment: Appointment?,
     pet: Pet?,
     owner: Profile?,
+    payment: AppointmentPayment? = null,
     isLoading: Boolean,
     isActioning: Boolean,
     errorMessage: String,
@@ -311,6 +321,7 @@ fun AppointmentDetailContent(
                         appointment = appointment,
                         pet = pet,
                         owner = owner,
+                        payment = payment,
                         isActioning = isActioning,
                         actionError = actionError,
                         onConfirmClick = onConfirmClick,
@@ -331,6 +342,7 @@ private fun AppointmentDetailBody(
     appointment: Appointment,
     pet: Pet?,
     owner: Profile?,
+    payment: AppointmentPayment?,
     isActioning: Boolean,
     actionError: String,
     onConfirmClick: () -> Unit,
@@ -392,13 +404,42 @@ private fun AppointmentDetailBody(
                     .lowercase().replace("_", " ")
                     .replaceFirstChar { it.uppercase() }
             )
-            AppointmentDetailRow("Date", appointment.appointment_date)
-            appointment.scheduledTime?.let { AppointmentDetailRow("Time", it) }
+            AppointmentDetailRow("Date", DisplayFormat.date(appointment.appointment_date))
+            appointment.scheduledTime?.let { AppointmentDetailRow("Time", DisplayFormat.time(it)) }
             appointment.reason?.takeIf { it.isNotBlank() }?.let {
                 AppointmentDetailRow("Reason", it)
             }
             appointment.notes?.takeIf { it.isNotBlank() }?.let {
                 AppointmentDetailRow("Notes", it)
+            }
+        }
+
+        // ── Booking fee (PayPal) ──────────────────────────────────────────
+        if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
+            AppointmentSection(title = "Booking Fee (PayPal)") {
+                PaymentStatusChip(appointment)
+                if (payment != null) {
+                    AppointmentDetailRow("Amount", "${payment.currency} ${"%.2f".format(payment.amount)}")
+                    AppointmentDetailRow("Payment status", DisplayFormat.label(payment.status))
+                    AppointmentDetailRow("PayPal order", payment.paypal_order_id)
+                    payment.paypal_capture_id?.let { AppointmentDetailRow("PayPal capture", it) }
+                    payment.captured_at?.let { AppointmentDetailRow("Captured", DisplayFormat.dateTime(it)) }
+                    AppointmentDetailRow("Environment", DisplayFormat.label(payment.environment))
+                    payment.failure_reason?.takeIf { it.isNotBlank() }?.let { AppointmentDetailRow("Issue", it) }
+                } else {
+                    Text(
+                        "No PayPal payment started yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (appointment.payment_status == Appointment.PAYMENT_PAID) {
+                    Text(
+                        "Refunds of the booking fee are handled at the clinic.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -417,6 +458,7 @@ private fun AppointmentDetailBody(
         AppointmentSection(title = "Actions") {
             AppointmentActions(
                 status = appointment.status,
+                awaitingPayment = appointment.payment_status == Appointment.PAYMENT_UNPAID,
                 canCreateCase = appointment.linked_case_id == null &&
                     appointment.appointment_type in listOf("CONFINEMENT", "SURGERY"),
                 hasCaseAction = appointment.linked_case_id != null ||
@@ -448,6 +490,7 @@ private fun AppointmentDetailBody(
 @Composable
 private fun AppointmentActions(
     status: String,
+    awaitingPayment: Boolean = false,
     canCreateCase: Boolean,
     hasCaseAction: Boolean = true,
     isActioning: Boolean,
@@ -460,12 +503,21 @@ private fun AppointmentActions(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (status) {
             "PENDING" -> {
-                // Confirm or cancel
-                Button(
-                    onClick = onConfirmClick,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isActioning
-                ) { ActionButtonContent("Confirm Appointment", isActioning) }
+                // Confirm or cancel. An owner booking waiting for its PayPal booking
+                // fee is confirmed by the server once the payment is verified.
+                if (awaitingPayment) {
+                    Text(
+                        text = "Waiting for the owner's PayPal payment. The booking confirms itself once paid, or is released after 15 minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Button(
+                        onClick = onConfirmClick,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !isActioning
+                    ) { ActionButtonContent("Confirm Appointment", isActioning) }
+                }
 
                 OutlinedButton(
                     onClick = onCancelClick,
@@ -506,7 +558,7 @@ private fun AppointmentActions(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !isActioning
                 ) {
-                    val label = if (canCreateCase) "Create Medical Case" else "Open Case"
+                    val label = if (canCreateCase) "Create Medical Case" else "Open Medical Case"
                     ActionButtonContent(label, isActioning)
                 }
             }

@@ -269,8 +269,7 @@ fun CaseCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = case.case_type.lowercase()
-                        .replaceFirstChar { it.uppercase() },
+                    text = DisplayFormat.label(case.case_type),
                     style = MaterialTheme.typography.titleMedium
                 )
 
@@ -287,9 +286,17 @@ fun CaseCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                (case.admission_date ?: case.created_at)?.let {
+                    Text(
+                        text = DisplayFormat.date(it),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 Text(
                     text = assignedVet?.let {
-                        "Assigned to: ${it.full_name}"
+                        "Assigned to: Dr. ${it.full_name}"
                     } ?: "Unassigned",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

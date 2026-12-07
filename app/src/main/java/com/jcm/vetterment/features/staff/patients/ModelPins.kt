@@ -64,6 +64,8 @@ internal data class PinPoint(val id: String, val x: Float, val y: Float, val z: 
 internal sealed interface PinTap {
     data class OnPin(val id: String) : PinTap
     class OnSurface(val point: FloatArray) : PinTap
+    /** An organ inside the body (see ModelOrgans.kt); [key] is an OrganPart key. */
+    data class OnOrgan(val key: String) : PinTap
     data object Miss : PinTap
 }
 
@@ -429,7 +431,7 @@ private fun pinNeedsDarkText(hex: String): Boolean {
     return luminance > 160
 }
 
-private fun unproject(inverse: FloatArray, x: Float, y: Float, z: Float): FloatArray? {
+internal fun unproject(inverse: FloatArray, x: Float, y: Float, z: Float): FloatArray? {
     val out = FloatArray(4)
     Matrix.multiplyMV(out, 0, inverse, 0, floatArrayOf(x, y, z, 1f), 0)
     if (out[3] == 0f) return null
@@ -464,10 +466,10 @@ private fun intersectTriangle(origin: FloatArray, dir: FloatArray, a: FloatArray
     return if (t > 1e-6f) t else null
 }
 
-private class SphereMesh(val positions: ByteBuffer, val indices: ByteBuffer, val indexCount: Int)
+internal class SphereMesh(val positions: ByteBuffer, val indices: ByteBuffer, val indexCount: Int)
 
 /** Unit sphere; positions double as normals. */
-private fun buildSphere(rings: Int, segments: Int): SphereMesh {
+internal fun buildSphere(rings: Int, segments: Int): SphereMesh {
     val vertices = ArrayList<Float>()
     for (ring in 0..rings) {
         val phi = Math.PI * ring / rings
@@ -496,7 +498,7 @@ private fun buildSphere(rings: Int, segments: Int): SphereMesh {
     return SphereMesh(positionBuffer, indexBuffer, indices.size)
 }
 
-private fun linkProgram(vertexSource: String, fragmentSource: String): Int {
+internal fun linkProgram(vertexSource: String, fragmentSource: String): Int {
     fun compile(type: Int, source: String): Int {
         val shader = GL.glCreateShader(type)
         GL.glShaderSource(shader, source)

@@ -53,6 +53,9 @@ dependencies {
     implementation(platform("io.github.jan-tennert.supabase:bom:3.6.0"))
     implementation("io.github.jan-tennert.supabase:auth-kt")
     implementation("io.github.jan-tennert.supabase:postgrest-kt")
+    implementation("io.github.jan-tennert.supabase:functions-kt")
+    // Chrome Custom Tabs for PayPal checkout
+    implementation(libs.androidx.browser)
     implementation("io.ktor:ktor-client-android:3.5.0")
     implementation(libs.androidx.ui)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")

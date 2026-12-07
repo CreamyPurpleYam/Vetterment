@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -84,7 +85,16 @@ private fun PetOwnerMedicationsContent(
     errorMessage: String?
 ) {
     PetOwnerScaffold(navController = navController) { paddingValues ->
-        Scaffold(topBar = { TopAppBar(title = { Text("Prescriptions") }) }) { innerPadding ->
+        Scaffold(topBar = {
+            TopAppBar(
+                title = { Text("Prescriptions") },
+                navigationIcon = {
+                    IconButton(onClick = { navController.popBackStack() }) {
+                        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                }
+            )
+        }) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()

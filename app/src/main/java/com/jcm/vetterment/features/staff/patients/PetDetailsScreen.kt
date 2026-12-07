@@ -495,7 +495,8 @@ fun PetDetailsContent(
                         prescriptionError = prescriptionError,
                         onPrescribe = onPrescribe,
                         onStopPrescription = onStopPrescription,
-                        onRecordVisit = onRecordVisit
+                        onRecordVisit = onRecordVisit,
+                        onFollowUpClick = onFollowUpClick
                     )
                 }
             }
@@ -521,7 +522,8 @@ private fun PetDetailsBody(
     prescriptionError: String,
     onPrescribe: ((Prescription?) -> Unit)?,
     onStopPrescription: ((Prescription) -> Unit)?,
-    onRecordVisit: (() -> Unit)?
+    onRecordVisit: (() -> Unit)?,
+    onFollowUpClick: (() -> Unit)? = null
 ) {
     // Cases with a medicine being given today (shown as "Ongoing prescription").
     val prescriptionCases = remember(prescriptions) {
@@ -556,11 +558,31 @@ private fun PetDetailsBody(
             }
         }
 
+        // Allergies matter before any treatment, so surface them at the top.
+        pet.known_allergies?.takeIf { it.isNotBlank() }?.let { allergies ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Allergies: $allergies",
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+
         HorizontalDivider()
         DetailSection(title = "Medical Records") {
             // Any visit (e.g. a consultation) is recorded as a completed case with no timeline.
             onRecordVisit?.let { action ->
                 OutlinedButton(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("Record Visit") }
+                // Same action as the top-bar icon, shown as a labelled button for vets.
+                onFollowUpClick?.let { followUp ->
+                    OutlinedButton(onClick = followUp, modifier = Modifier.fillMaxWidth()) { Text("Schedule Follow-Up") }
+                }
             }
             val activeCases = cases.filter { it.id != null && it.isActiveMedicalCase() }
             onCreateMedicalCase?.let { action ->
@@ -572,7 +594,7 @@ private fun PetDetailsBody(
                             color = MaterialTheme.colorScheme.error)
                     }
                     activeCases.forEach { record ->
-                        Text("${record.case_type} · ${record.medicalCaseStatusLabel()}")
+                        Text("${DisplayFormat.label(record.case_type)} · ${record.medicalCaseStatusLabel()}")
                         Button(onClick = { onCaseClick(record) }, modifier = Modifier.fillMaxWidth()) {
                             Text("View Active Medical Case")
                         }
@@ -674,7 +696,7 @@ private fun PetDetailsBody(
 
         DetailSection(title = "Pet Profile") {
             DetailRow("Sex", pet.sex.lowercase().replaceFirstChar { it.uppercase() })
-            DetailRow("Birth Date", pet.birth_date ?: "Not recorded")
+            DetailRow("Birth Date", pet.birth_date?.let { DisplayFormat.date(it) } ?: "Not recorded")
             DetailRow("Weight", pet.weight?.let { "$it kg" } ?: "Not recorded")
             DetailRow("Status", if (pet.is_active) "Active" else "Inactive")
         }
@@ -721,7 +743,7 @@ private fun CaseHistoryItem(case: Case, activePrescription: Boolean, onClick: ()
     }
     RecordLinkCard(
         title = case.case_type.replace('_', ' ').lowercase().replaceFirstChar { it.titlecase() },
-        subtitle = case.admission_date ?: case.created_at?.take(10) ?: "Date not recorded",
+        subtitle = (case.admission_date ?: case.created_at)?.let { DisplayFormat.date(it) } ?: "Date not recorded",
         status = listOfNotNull(status, caseVitalsSummary(case), "Ongoing prescription".takeIf { activePrescription })
             .joinToString(" | "),
         summary = listOf(case.diagnosis, case.discharge_summary, case.notes).firstOrNull { !it.isNullOrBlank() },
@@ -780,7 +802,6 @@ fun EditPetDialog(
     var weightText by remember { mutableStateOf(pet.weight?.toString() ?: "") }
     var knownAllergies by remember { mutableStateOf(pet.known_allergies ?: "") }
     var preExistingConditions by remember { mutableStateOf(pet.pre_existing_conditions ?: "") }
-    var photoUrl by remember { mutableStateOf(pet.photo_url ?: "") }
     var isActive by remember { mutableStateOf(pet.is_active) }
     var validationError by remember { mutableStateOf("") }
 
@@ -868,16 +889,6 @@ fun EditPetDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
 
-                // Photo URL
-                OutlinedTextField(
-                    value = photoUrl,
-                    onValueChange = { photoUrl = it },
-                    label = { Text("Photo URL / Emoji") },
-                    placeholder = { Text("e.g. 🐶 or https://...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
                 // Known Allergies (editable by staff)
                 OutlinedTextField(
                     value = knownAllergies,
@@ -904,11 +915,11 @@ fun EditPetDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End
                 ) {
+                    Text("Active Patient", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     androidx.compose.material3.Switch(
                         checked = isActive,
                         onCheckedChange = { isActive = it }
                     )
-                    Text("Active Patient", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },
@@ -935,7 +946,6 @@ fun EditPetDialog(
                         weight = parsedWeight,
                         known_allergies = knownAllergies.trim().takeIf { it.isNotBlank() },
                         pre_existing_conditions = preExistingConditions.trim().takeIf { it.isNotBlank() },
-                        photo_url = photoUrl.trim().takeIf { it.isNotBlank() },
                         is_active = isActive
                     )
                     onSave(updatedPet)

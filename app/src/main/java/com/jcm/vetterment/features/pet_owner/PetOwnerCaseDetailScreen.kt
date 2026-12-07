@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import com.jcm.vetterment.features.components.CaseVisitDetailsSection
 import com.jcm.vetterment.features.data_models.hasVisitDetails
 import com.jcm.vetterment.features.staff.cases.CaseVisualizationSection
@@ -42,7 +43,7 @@ fun PetOwnerCaseDetailScreen(
         errorMessage = ""
         try {
             val fetchedCase = GetCaseData.getCaseById(caseId) ?: run {
-                errorMessage = "Case not found."
+                errorMessage = "Record not found."
                 return@LaunchedEffect
             }
             case = fetchedCase
@@ -52,7 +53,7 @@ fun PetOwnerCaseDetailScreen(
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            errorMessage = "Unable to load case."
+            errorMessage = "Unable to load this medical record."
         } finally {
             isLoading = false
         }
@@ -88,7 +89,7 @@ fun PetOwnerCaseDetailContent(
                         Text(
                             text = case?.case_type
                                 ?.lowercase()
-                                ?.replaceFirstChar { it.uppercase() } ?: "Case Details",
+                                ?.replaceFirstChar { it.uppercase() } ?: "Medical Record",
                             style = MaterialTheme.typography.titleLarge
                         )
                         pet?.let {
@@ -224,9 +225,9 @@ private fun PetOwnerCaseDetailBody(
                 .replaceFirstChar { it.uppercase() }
         )
         CaseOwnerRow("Status", case.medicalCaseStatusLabel())
-        case.admission_date?.let { CaseOwnerRow("Admission Date", it) }
-        case.expected_discharge_date?.let { CaseOwnerRow("Expected Discharge", it) }
-        case.actual_discharge_date?.let { CaseOwnerRow("Discharge Date", it) }
+        case.admission_date?.let { CaseOwnerRow("Admission Date", DisplayFormat.date(it)) }
+        case.expected_discharge_date?.let { CaseOwnerRow("Expected Discharge", DisplayFormat.date(it)) }
+        case.actual_discharge_date?.let { CaseOwnerRow("Discharge Date", DisplayFormat.date(it)) }
 
         // ── Visit details recorded by the vet (read-only for owners) ──────
         // Simple visits (no timeline) also show the vet's diagnosis and plan.

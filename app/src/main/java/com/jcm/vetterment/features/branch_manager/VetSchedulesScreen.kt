@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.branchmanager
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import com.jcm.vetterment.features.components.submissionDialogProperties
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -324,7 +325,7 @@ fun VetSchedulesContent(
                     Text(
                         "Remove $vetName from the " +
                                 "${VetShifts.label(scheduleToDelete?.shift ?: "")} duty list " +
-                                "for ${scheduleToDelete?.schedule_date}? " +
+                                "for ${DisplayFormat.date(scheduleToDelete?.schedule_date)}? " +
                                 "They will no longer appear as on duty that day."
                     )
                 }
@@ -402,7 +403,7 @@ private fun ScheduleCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${schedule.start_time} – ${schedule.end_time}",
+                    text = DisplayFormat.timeRange(schedule.start_time, schedule.end_time),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 schedule.notes?.let {

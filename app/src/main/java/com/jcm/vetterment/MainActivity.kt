@@ -1,5 +1,6 @@
 package com.jcm.vetterment
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -64,16 +65,46 @@ import com.jcm.vetterment.supabase.SupabaseClient
 import com.jcm.vetterment.ui.theme.VettermentTheme
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.runtime.collectAsState
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) PaymentDeepLink.handle(intent)
         enableEdgeToEdge()
         setContent {
             VettermentTheme {
                 AppRoot()
             }
         }
+    }
+
+    // singleTop: PayPal's return (via the Custom Tab) arrives here.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        PaymentDeepLink.handle(intent)
+    }
+}
+
+/**
+ * vetterment://payment?result=approved|cancelled&token=<PayPal order id>,
+ * sent by the paypal-return Edge Function. Held until the nav graph is ready.
+ */
+object PaymentDeepLink {
+    data class Return(val orderId: String, val cancelled: Boolean)
+
+    val pending = MutableStateFlow<Return?>(null)
+
+    fun handle(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW || uri.scheme != "vetterment" || uri.host != "payment") return
+        val token = uri.getQueryParameter("token").orEmpty().filter { it.isLetterOrDigit() || it == '-' }
+        pending.value = Return(
+            orderId = token.ifBlank { "none" },
+            cancelled = uri.getQueryParameter("result") != "approved"
+        )
     }
 }
 
@@ -90,6 +121,18 @@ fun AppRoot() {
             initialDestination.value = accountDestination(GetProfileData.getCurrentRole()) ?: "login"
         }
         authChecked.value = true
+    }
+
+    // Open the payment result screen when PayPal returns to the app.
+    val paymentReturn by PaymentDeepLink.pending.collectAsState()
+    LaunchedEffect(paymentReturn, authChecked.value) {
+        val ret = paymentReturn ?: return@LaunchedEffect
+        if (!authChecked.value) return@LaunchedEffect
+        PaymentDeepLink.pending.value = null
+        if (SupabaseClient.client.auth.currentUserOrNull() == null) return@LaunchedEffect
+        navController.navigate(PetOwnerRoutes.paymentProcessing(ret.orderId, ret.cancelled)) {
+            launchSingleTop = true
+        }
     }
 
     if (!authChecked.value) {

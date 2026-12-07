@@ -384,27 +384,6 @@ fun RegisterPetContent(
                 maxLines = 4
             )
 
-            // ── Photo (coming soon) ───────────────────────────────────────
-            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Pet Photo",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "Coming soon",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
 
             // ── Save button ───────────────────────────────────────────────

@@ -208,7 +208,7 @@ fun LoginContent(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 VettermentBody(
-                    text = "Create Account",
+                    text = "Don't have an account? Create one",
                     modifier = Modifier.clickable {
                         onRegisterClick()
                     }

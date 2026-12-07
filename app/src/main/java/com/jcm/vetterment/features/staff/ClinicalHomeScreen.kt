@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.staff
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -66,7 +67,6 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
                     item { OverviewCard("Registered patients", summary.patients.size) { navController.navigate(StaffRoutes.patientsByStatus("All Patients")) } }
                 }
             }
-            item { OutlinedButton(onClick = { navController.navigate(CaseRoutes.Cases) }) { Text("Medical cases") } }
             item { OutlinedButton(onClick = { showSchedule = true }) { Text("My schedule") } }
             if (head) {
                 item { OutlinedButton(onClick = { navController.navigate(HeadVetRoutes.StaffList) }) { Text("Employee roster") } }
@@ -100,7 +100,7 @@ private fun OwnScheduleDialog(onDismiss: () -> Unit) {
         } else {
             LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(schedules) { shift ->
-                    Text("${shift.schedule_date} ? ${shift.start_time.take(5)}?${shift.end_time.take(5)}")
+                    Text("${DisplayFormat.date(shift.schedule_date)} • ${DisplayFormat.timeRange(shift.start_time, shift.end_time)}")
                 }
             }
         }
@@ -142,7 +142,7 @@ fun AdminHomeScreen(navController: NavController) {
                     navController.navigate(AdminRoutes.employeeList("Inactive"))
                 }
             }
-            Button(onClick = { navController.navigate(AdminRoutes.CreateStaffAccount) }) { Text("Create employee") }
+            Button(onClick = { navController.navigate(AdminRoutes.CreateStaffAccount) }) { Text("Create employee account") }
             OutlinedButton(onClick = { navController.navigate(AdminRoutes.Employees) }) { Text("Manage employees") }
         }
     }

@@ -2,6 +2,7 @@ package com.jcm.vetterment.features.pet_owner
 
 
 
+import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.features.components.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
@@ -51,6 +52,7 @@ import com.jcm.vetterment.ui.theme.White
 fun PetOwnerAppointmentsScreen(navController: NavController) {
 
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
+    var petNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var isLoading by remember { mutableStateOf(true) }
 
@@ -75,6 +77,9 @@ fun PetOwnerAppointmentsScreen(navController: NavController) {
             }
 
             appointments = GetAppointmentData.getAppointmentsForOwner(profile.id, reportFailure = true)
+            // Pet names label each card; a failed lookup just leaves the name off.
+            petNames = runCatching { GetPetData.getPetsForOwner(profile.id) }.getOrDefault(emptyList())
+                .mapNotNull { pet -> pet.id?.let { it to pet.name } }.toMap()
 
         } catch (e: Exception) {
 
@@ -97,6 +102,7 @@ fun PetOwnerAppointmentsScreen(navController: NavController) {
         navController = navController,
 
         appointments = appointments,
+        petNames = petNames,
 
         isLoading = isLoading,
 
@@ -129,6 +135,7 @@ fun PetOwnerAppointmentsContent(
     navController: NavController,
 
     appointments: List<Appointment>,
+    petNames: Map<String, String> = emptyMap(),
 
     isLoading: Boolean,
 
@@ -146,7 +153,7 @@ fun PetOwnerAppointmentsContent(
     val filtered = appointments.filter {
         (type == "All types" || it.appointment_type == type) &&
             (status == "All statuses" || it.status == status) &&
-            matchesSearch(query, it.appointment_type, it.status, it.appointment_date, it.reason)
+            matchesSearch(query, petNames[it.pet_id], it.appointment_type, it.status, it.appointment_date, it.reason)
     }
     var visible by remember(query, type, status) { mutableIntStateOf(25) }
     val page = filtered.sortedBy { it.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW") }.take(visible)
@@ -177,7 +184,7 @@ fun PetOwnerAppointmentsContent(
             ExtendedFloatingActionButton(
                 onClick = onBookClick,
                 icon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
-                text = { Text("Book a Visit") },
+                text = { Text("Book Appointment") },
                 containerColor = PrimaryGreen,
                 contentColor = White
             )
@@ -199,7 +206,7 @@ fun PetOwnerAppointmentsContent(
         ) {
 
             Text("Appointments", style = MaterialTheme.typography.headlineMedium)
-            ListSearch(query, { query = it }, "Search appointment details")
+            ListSearch(query, { query = it }, "Search pet or appointment")
             ListFilters(listOf("All types") + appointments.map { it.appointment_type }.distinct(), type) { type = it }
             ListFilters(listOf("All statuses") + appointments.map { it.status }.distinct(), status) { status = it }
             if (appointments.isNotEmpty() && filtered.isEmpty() && !isLoading && errorMessage.isBlank()) {
@@ -235,7 +242,7 @@ fun PetOwnerAppointmentsContent(
                         )
 
                         Text(
-                            "Book a consultation for your pet.",
+                            "Book a consultation, confinement or surgery visit for your pet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -272,6 +279,8 @@ fun PetOwnerAppointmentsContent(
 
                             appointment = appt,
 
+                            petName = petNames[appt.pet_id],
+
                             onClick = { onAppointmentClick(appt) }
 
                         )
@@ -291,6 +300,8 @@ fun PetOwnerAppointmentsContent(
                         OwnerAppointmentCard(
 
                             appointment = appt,
+
+                            petName = petNames[appt.pet_id],
 
                             onClick = { onAppointmentClick(appt) }
 
@@ -359,7 +370,7 @@ private fun OwnerApptSectionHeader(title: String, count: Int) {
 
 @Composable
 
-fun OwnerAppointmentCard(appointment: Appointment, onClick: () -> Unit) {
+fun OwnerAppointmentCard(appointment: Appointment, petName: String? = null, onClick: () -> Unit) {
 
     Card(
 
@@ -384,6 +395,10 @@ fun OwnerAppointmentCard(appointment: Appointment, onClick: () -> Unit) {
         ) {
 
             Column(modifier = Modifier.weight(1f)) {
+
+                petName?.let {
+                    Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
 
                 Text(
 
@@ -423,13 +438,18 @@ fun OwnerAppointmentCard(appointment: Appointment, onClick: () -> Unit) {
 
                 }
 
-                // Doctor fee for Consultation appointments
-                if (appointment.appointment_type == "CONSULTATION") {
+                // Initial doctor's fee for the appointment type (payable at the clinic)
+                if (appointment.status !in listOf("CANCELLED", "NO_SHOW")) {
                     Text(
-                        text = "Doctor's fee: ₱400",
+                        text = "Doctor's fee: ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} (at clinic)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+                // PayPal booking fee state (owner bookings only)
+                if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    PaymentStatusChip(appointment)
                 }
 
             }

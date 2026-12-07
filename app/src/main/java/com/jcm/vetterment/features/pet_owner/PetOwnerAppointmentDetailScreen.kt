@@ -1,7 +1,15 @@
 package com.jcm.vetterment.features.pet_owner
 
+import com.jcm.vetterment.navigation.PetOwnerRoutes
 import com.jcm.vetterment.features.components.submissionDialogProperties
 import com.jcm.vetterment.features.components.SubmissionProgress
+import com.jcm.vetterment.features.components.DisplayFormat
+import com.jcm.vetterment.features.components.PayPalCheckoutResult
+import com.jcm.vetterment.features.components.PaymentStatusChip
+import com.jcm.vetterment.features.components.rememberHoldRemaining
+import com.jcm.vetterment.features.components.startPayPalCheckout
+import com.jcm.vetterment.supabase.BOOKING_FEE_LABEL
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -34,8 +42,33 @@ fun PetOwnerAppointmentDetailScreen(
     var showCancelDialog by remember { mutableStateOf(false) }
     var isCancelling by remember { mutableStateOf(false) }
     var cancelError by remember { mutableStateOf("") }
+    var isOpeningPayPal by remember { mutableStateOf(false) }
+    var payError by remember { mutableStateOf("") }
     BackHandler(enabled = isCancelling) {}
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    // "Pay now" for an unpaid booking still inside its 15-minute hold.
+    fun payNow() {
+        if (isOpeningPayPal) return
+        isOpeningPayPal = true
+        payError = ""
+        coroutineScope.launch {
+            try {
+                when (val r = startPayPalCheckout(context, appointmentId)) {
+                    PayPalCheckoutResult.Opened -> Unit
+                    is PayPalCheckoutResult.NeedsCapture ->
+                        navController.navigate(PetOwnerRoutes.paymentProcessing(r.orderId, false))
+                    is PayPalCheckoutResult.Failed -> {
+                        payError = r.message
+                        GetAppointmentData.getAppointmentById(appointmentId)?.let { appointment = it }
+                    }
+                }
+            } finally {
+                isOpeningPayPal = false
+            }
+        }
+    }
 
     LaunchedEffect(appointmentId) {
         isLoading = true
@@ -61,8 +94,12 @@ fun PetOwnerAppointmentDetailScreen(
         isLoading = isLoading,
         errorMessage = errorMessage,
         isCancelling = isCancelling,
+        isOpeningPayPal = isOpeningPayPal,
+        payError = payError,
+        onPayNowClick = ::payNow,
         onBackClick = { if (!isCancelling) navController.popBackStack() },
-        onCancelClick = { if (!isCancelling) { cancelError = ""; showCancelDialog = true } }
+        onCancelClick = { if (!isCancelling) { cancelError = ""; showCancelDialog = true } },
+        onViewRecordClick = { caseId -> navController.navigate(PetOwnerRoutes.caseDetail(caseId)) }
     )
 
     if (showCancelDialog) {
@@ -71,7 +108,11 @@ fun PetOwnerAppointmentDetailScreen(
             properties = submissionDialogProperties(isCancelling),
             title = { Text("Cancel Appointment") },
             text = {
-                Text(cancelError.ifBlank { "Cancel this appointment?" })
+                Text(cancelError.ifBlank {
+                    if (appointment?.payment_status == Appointment.PAYMENT_PAID)
+                        "Cancel this appointment? Refunds of the $BOOKING_FEE_LABEL booking fee are handled at the clinic."
+                    else "Cancel this appointment?"
+                })
             },
             confirmButton = {
                 TextButton(
@@ -116,8 +157,12 @@ fun PetOwnerAppointmentDetailContent(
     isLoading: Boolean,
     errorMessage: String,
     isCancelling: Boolean,
+    isOpeningPayPal: Boolean = false,
+    payError: String = "",
+    onPayNowClick: () -> Unit = {},
     onBackClick: () -> Unit,
-    onCancelClick: () -> Unit
+    onCancelClick: () -> Unit,
+    onViewRecordClick: (String) -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -152,7 +197,11 @@ fun PetOwnerAppointmentDetailContent(
                     pet = pet,
                     isCancelling = isCancelling,
                     errorMessage = errorMessage,
-                    onCancelClick = onCancelClick
+                    isOpeningPayPal = isOpeningPayPal,
+                    payError = payError,
+                    onPayNowClick = onPayNowClick,
+                    onCancelClick = onCancelClick,
+                    onViewRecordClick = onViewRecordClick
                 )
             }
         }
@@ -167,7 +216,11 @@ private fun PetOwnerAppointmentDetailBody(
     pet: Pet?,
     isCancelling: Boolean,
     errorMessage: String,
-    onCancelClick: () -> Unit
+    isOpeningPayPal: Boolean,
+    payError: String,
+    onPayNowClick: () -> Unit,
+    onCancelClick: () -> Unit,
+    onViewRecordClick: (String) -> Unit = {}
 ) {
     val isCancellable = appointment.status in listOf("PENDING", "CONFIRMED", "RESCHEDULED")
     val isTerminal = appointment.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW")
@@ -233,8 +286,8 @@ private fun PetOwnerAppointmentDetailBody(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary
         )
-        OwnerDetailRow("Date", appointment.appointment_date)
-        appointment.scheduledTime?.let { OwnerDetailRow("Time", it) }
+        OwnerDetailRow("Date", DisplayFormat.date(appointment.appointment_date))
+        appointment.scheduledTime?.let { OwnerDetailRow("Time", DisplayFormat.time(it)) }
         appointment.reason?.takeIf { it.isNotBlank() }?.let {
             OwnerDetailRow("Reason", it)
         }
@@ -242,8 +295,8 @@ private fun PetOwnerAppointmentDetailBody(
             OwnerDetailRow("Clinic Notes", it)
         }
 
-        // Doctor fee for Consultation appointments
-        if (appointment.appointment_type == "CONSULTATION") {
+        // Initial doctor's fee for this appointment type (not the final bill)
+        if (appointment.status !in listOf("CANCELLED", "NO_SHOW")) {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -256,8 +309,8 @@ private fun PetOwnerAppointmentDetailBody(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Doctor's Fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("₱400", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Doctor's fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("₱${GetAppointmentData.doctorFee(appointment.appointment_type)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                     Text(
                         "Payable at clinic",
@@ -268,13 +321,20 @@ private fun PetOwnerAppointmentDetailBody(
             }
         }
 
+        // ── Booking fee (PayPal) ──────────────────────────────────────────
+        if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
+            OwnerPaymentSection(appointment, isOpeningPayPal, payError, onPayNowClick)
+        }
+
         // ── Status message ────────────────────────────────────────────────
         if (!isTerminal) {
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = when (appointment.status) {
-                        "PENDING"     -> "Your appointment is pending."
-                        "CONFIRMED"   -> "Your appointment is confirmed."
+                        "PENDING"     -> if (appointment.payment_status == Appointment.PAYMENT_UNPAID)
+                            "Complete the $BOOKING_FEE_LABEL PayPal booking fee to confirm this appointment."
+                            else "Waiting for the clinic to confirm your appointment."
+                        "CONFIRMED"   -> "Your appointment is confirmed. Bring your pet to the clinic on this date; pets are seen first-come, first-served."
                         "RESCHEDULED" -> "Your appointment has been rescheduled. Please review the updated appointment details."
                         "CHECKED_IN"  -> "You have checked in. Please wait to be called."
                         else          -> ""
@@ -283,6 +343,13 @@ private fun PetOwnerAppointmentDetailBody(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Once the clinic has opened a record for this visit, link straight to it.
+        appointment.linked_case_id?.let { caseId ->
+            Button(onClick = { onViewRecordClick(caseId) }, modifier = Modifier.fillMaxWidth()) {
+                Text("View Medical Record")
             }
         }
 
@@ -318,6 +385,52 @@ private fun PetOwnerAppointmentDetailBody(
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/** Booking-fee status with "Pay now" while the 15-minute hold is running. */
+@Composable
+private fun OwnerPaymentSection(
+    appointment: Appointment,
+    isOpeningPayPal: Boolean,
+    payError: String,
+    onPayNowClick: () -> Unit
+) {
+    val remaining = rememberHoldRemaining(appointment)
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Booking fee (PayPal)", style = MaterialTheme.typography.labelLarge)
+                Text(BOOKING_FEE_LABEL, style = MaterialTheme.typography.titleMedium)
+            }
+            PaymentStatusChip(appointment)
+            if (appointment.payment_status == Appointment.PAYMENT_PAID) {
+                Text(
+                    "Refunds are handled at the clinic.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (payError.isNotBlank()) {
+                Text(payError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (appointment.isAwaitingPayment && remaining > 0) {
+                Button(
+                    onClick = onPayNowClick,
+                    enabled = !isOpeningPayPal,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isOpeningPayPal) SubmissionProgress("Opening PayPal…") else Text("Pay now with PayPal")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun OwnerDetailRow(label: String, value: String) {

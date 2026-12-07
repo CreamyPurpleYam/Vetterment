@@ -2,12 +2,15 @@
 # Used by: supabase functions serve --env-file supabase/.env.local
 
 [functions.create-paypal-order]
-  # Entry point is index.ts (default)
-  # No additional config needed
+  verify_jwt = true
 
 [functions.capture-paypal-order]
-  # Entry point is index.ts (default)
-  # No additional config needed
+  verify_jwt = true
+
+# PayPal redirects the buyer's browser here (no Supabase JWT), so it must be
+# public. It only redirects to vetterment://payment and touches no data.
+[functions.paypal-return]
+  verify_jwt = false
 
 # Optional: Set default environment file for local development
 # [functions]

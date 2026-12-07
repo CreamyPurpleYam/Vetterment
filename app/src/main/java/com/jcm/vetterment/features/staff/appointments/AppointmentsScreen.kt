@@ -57,6 +57,12 @@ fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false)
             matchesSearch(query, pets[it.pet_id]?.name, owners[it.owner_id]?.full_name,
                 it.appointment_type, it.status, it.appointment_date, it.reason)
     }
+    // Today and upcoming visits first (soonest at the top), then past visits (most recent first).
+    val today = clinicDate()
+    val ordered = filtered.filter { it.appointment_date >= today }
+        .sortedWith(compareBy({ it.appointment_date }, { it.appointment_time })) +
+        filtered.filter { it.appointment_date < today }
+            .sortedWith(compareByDescending<Appointment> { it.appointment_date }.thenByDescending { it.appointment_time })
     var visible by remember(query, day, type, status) { mutableIntStateOf(25) }
     StaffScaffold(navController) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
@@ -67,7 +73,7 @@ fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false)
             ListStatus(loading, error, filtered.isEmpty(), "No appointments match these filters.")
             if (!loading && error.isEmpty()) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filtered.take(visible)) { appointment ->
+                    items(ordered.take(visible)) { appointment ->
                         AppointmentCard(appointment, petName = pets[appointment.pet_id]?.name,
                             ownerName = owners[appointment.owner_id]?.full_name) {
                             appointment.id?.let { navController.navigate(AppointmentRoutes.appointmentDetail(it)) }
@@ -116,7 +122,12 @@ fun AppointmentCard(appointment: Appointment, petName: String? = null, ownerName
                     )
                 }
             }
-            AppointmentStatusChip(status = appointment.status)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AppointmentStatusChip(status = appointment.status)
+                if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
+                    PaymentStatusChip(appointment)
+                }
+            }
         }
     }
 }

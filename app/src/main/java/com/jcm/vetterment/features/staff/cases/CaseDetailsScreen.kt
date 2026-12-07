@@ -1,5 +1,6 @@
 package com.jcm.vetterment.features.staff.cases
 
+import com.jcm.vetterment.features.components.DisplayFormat
 import com.jcm.vetterment.features.components.clinicalDisplayText
 import com.jcm.vetterment.features.staff.cases.CaseVisualizationSection
 import com.jcm.vetterment.features.components.submissionDialogProperties
@@ -651,7 +652,9 @@ private fun CaseDetailsBody(
                 canEditModel || !Roles.isVetLevel(currentProfile?.role) -> null
                 case.assigned_vet_id == null -> "Claim this case to add a 3D model."
                 else -> "Only the vet who claimed this case can change its 3D model."
-            }
+            },
+            // Shared organ descriptions: any active vet or head vet.
+            canEditOrganInfo = currentProfile?.role in Roles.VET_LEVEL_ROLES && currentProfile?.deactivated_at == null
         )
 
         HorizontalDivider()
@@ -665,9 +668,9 @@ private fun CaseDetailsBody(
         CaseDetailRow("Case Type", case.case_type.lowercase()
             .replaceFirstChar { it.uppercase() })
         CaseDetailRow("Status", case.medicalCaseStatusLabel())
-        case.admission_date?.let { CaseDetailRow("Admission Date", it) }
-        case.expected_discharge_date?.let { CaseDetailRow("Expected Discharge", it) }
-        case.actual_discharge_date?.let { CaseDetailRow("Actual Discharge", it) }
+        case.admission_date?.let { CaseDetailRow("Admission Date", DisplayFormat.date(it)) }
+        case.expected_discharge_date?.let { CaseDetailRow("Expected Discharge", DisplayFormat.date(it)) }
+        case.actual_discharge_date?.let { CaseDetailRow("Actual Discharge", DisplayFormat.date(it)) }
 
         // ── Visit details (vitals, complaint, findings) ───────────────────
         HorizontalDivider()
@@ -1043,7 +1046,7 @@ private fun ProgressEntry(entry: CaseProgress) {
         }
         entry.recorded_at?.let {
             Text(
-                text = it,
+                text = DisplayFormat.dateTime(it),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

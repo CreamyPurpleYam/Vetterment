@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
@@ -45,7 +46,8 @@ fun StaffScaffold(
         } else {
             add(StaffNavItem("Appointments", StaffRoutes.Appointments, Icons.Default.CalendarMonth))
             add(StaffNavItem("Patients", StaffRoutes.Patients, Icons.Default.MedicalServices))
-            if (head) add(StaffNavItem("Staff", HeadVetRoutes.StaffList, Icons.Default.Group))
+            add(StaffNavItem("Cases", CaseRoutes.Cases, Icons.AutoMirrored.Filled.Assignment))
+            if (head) add(StaffNavItem("Employees", HeadVetRoutes.StaffList, Icons.Default.Group))
         }
     }
     val selectedRoute = when (route) {
@@ -65,7 +67,6 @@ fun StaffScaffold(
                     Text(tabs.firstOrNull { it.route == selectedRoute }?.label ?: when (route) {
                         StaffRoutes.Profile, AdminRoutes.Profile, HeadVetRoutes.Profile -> "Profile settings"
                         HeadVetRoutes.Schedules -> "Vet schedules"
-                        CaseRoutes.Cases -> "Clinical cases"
                         else -> "VETterment"
                     })
                 },
