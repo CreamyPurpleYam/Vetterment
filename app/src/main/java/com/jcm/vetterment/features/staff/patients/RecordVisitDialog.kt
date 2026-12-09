@@ -28,6 +28,7 @@ fun RecordVisitDialog(
     petName: String,
     existing: VisitDetails? = null,
     showDate: Boolean = true,
+    vitalsOnly: Boolean = false,   // triage at check-in: vitals + chief complaint only
     isSaving: Boolean,
     writeError: String = "",
     onDismiss: () -> Unit,
@@ -46,7 +47,7 @@ fun RecordVisitDialog(
     var validationError by remember { mutableStateOf("") }
 
     fun submit() {
-        val error = validateVisit(if (showDate) visitDate else clinicDate(), weight, temperature, heartRate, respiratoryRate,
+        val error = validateVisit(if (showDate && !vitalsOnly) visitDate else clinicDate(), weight, temperature, heartRate, respiratoryRate,
             listOf(complaint, findings, diagnosis, plan))
         if (error != null) {
             validationError = error
@@ -61,9 +62,9 @@ fun RecordVisitDialog(
                 heartRateBpm = heartRate.trim().toIntOrNull(),
                 respiratoryRate = respiratoryRate.trim().toIntOrNull(),
                 chiefComplaint = complaint.trim().ifBlank { null },
-                examFindings = findings.trim().ifBlank { null },
-                diagnosis = diagnosis.trim().ifBlank { null },
-                plan = plan.trim().ifBlank { null }
+                examFindings = if (vitalsOnly) null else findings.trim().ifBlank { null },
+                diagnosis = if (vitalsOnly) null else diagnosis.trim().ifBlank { null },
+                plan = if (vitalsOnly) null else plan.trim().ifBlank { null }
             )
         )
     }
@@ -72,16 +73,24 @@ fun RecordVisitDialog(
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
         properties = submissionDialogProperties(isSaving),
-        title = { Text(if (existing == null) "Record Visit" else "Visit Details") },
+        title = { Text(when {
+            vitalsOnly -> "Record Vitals"
+            existing == null -> "Record Visit"
+            else -> "Visit Details"
+        }) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    if (showDate) "Check-up for $petName. Saved as a completed medical record; " +
-                        "it does not start a treatment timeline."
-                    else "Vitals and findings for $petName on this case.",
+                    when {
+                        vitalsOnly -> "Vitals for $petName at check-in. The veterinarian adds the " +
+                            "findings, diagnosis and plan when recording the visit."
+                        showDate -> "Check-up for $petName. Saved as a completed medical record; " +
+                            "it does not start a treatment timeline."
+                        else -> "Vitals and findings for $petName on this case."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -93,7 +102,7 @@ fun RecordVisitDialog(
                     )
                 }
 
-                if (showDate) {
+                if (showDate && !vitalsOnly) {
                     DatePickerField(
                         value = visitDate,
                         label = "Visit Date",
@@ -119,9 +128,11 @@ fun RecordVisitDialog(
                 }
 
                 NoteField(complaint, { complaint = it; validationError = "" }, "Chief Complaint", !isSaving)
-                NoteField(findings, { findings = it; validationError = "" }, "Exam Findings", !isSaving)
-                NoteField(diagnosis, { diagnosis = it; validationError = "" }, "Diagnosis", !isSaving)
-                NoteField(plan, { plan = it; validationError = "" }, "Plan", !isSaving)
+                if (!vitalsOnly) {
+                    NoteField(findings, { findings = it; validationError = "" }, "Exam Findings", !isSaving)
+                    NoteField(diagnosis, { diagnosis = it; validationError = "" }, "Diagnosis", !isSaving)
+                    NoteField(plan, { plan = it; validationError = "" }, "Plan", !isSaving)
+                }
             }
         },
         confirmButton = {

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
-    <style name="Theme.Vetterment" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- The app draws its own light and dark colors (VettermentTheme). Some phones
+         (e.g. XOS/HiOS "dark mode for all apps") force-darken apps, which turned
+         parts of Compose screens black while their text stayed dark. Opt out. -->
+    <style name="Theme.Vetterment" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+    </style>
 </resources>

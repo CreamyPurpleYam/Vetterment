@@ -18,9 +18,6 @@ import kotlinx.serialization.json.jsonPrimitive
 private const val TAG = "PaymentRepository"
 private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-/** Booking fee charged through PayPal (the server config is the source of truth). */
-const val BOOKING_FEE_LABEL = "₱1.00"
-
 @Serializable
 private data class CreateOrderRequest(val appointment_id: String)
 
@@ -57,7 +54,27 @@ data class AppointmentPayment(
     val environment: String = "sandbox",
     val failure_reason: String? = null,
     val created_at: String? = null,
-    val captured_at: String? = null
+    val captured_at: String? = null,
+    // Refund of a cancelled missed-visit booking (set by the server only).
+    val refund_status: String? = null,
+    val paypal_refund_id: String? = null,
+    val refund_amount: Double? = null,
+    val refund_requested_at: String? = null,
+    val refunded_at: String? = null,
+    val refund_failure_reason: String? = null
+)
+
+@Serializable
+private data class RefundRequest(val appointment_id: String)
+
+@Serializable
+data class RefundResponse(
+    /** REFUNDED, or PENDING while PayPal is still processing. */
+    val status: String,
+    val appointment_id: String? = null,
+    val amount: String? = null,
+    val currency: String? = null,
+    val refund_id: String? = null
 )
 
 /**
@@ -90,6 +107,35 @@ class PaymentRepository private constructor() {
     /** Captures an approved order; on success the booking is PAID and CONFIRMED. */
     suspend fun captureOrder(orderId: String): Result<CaptureOrderResponse> =
         invokeFunction("capture-paypal-order", json.encodeToString(CaptureOrderRequest(orderId)))
+
+    /**
+     * Staff only: sends the captured PayPal payment of a cancelled missed-visit
+     * booking back to the owner (refund-paypal-payment). The server checks the
+     * caller's role and refunds the full captured amount.
+     */
+    suspend fun sendRefund(appointmentId: String): Result<RefundResponse> =
+        invokeFunction("refund-paypal-payment", json.encodeToString(RefundRequest(appointmentId)))
+
+    /** Captured payment rows for several appointments (staff refund list). */
+    suspend fun getCapturedPayments(appointmentIds: List<String>): Map<String, AppointmentPayment> {
+        if (appointmentIds.isEmpty()) return emptyMap()
+        return try {
+            SupabaseClient.client
+                .from("appointment_payments")
+                .select {
+                    filter {
+                        isIn("appointment_id", appointmentIds)
+                        eq("status", "CAPTURED")
+                    }
+                }
+                .decodeList<AppointmentPayment>()
+                .associateBy { it.appointment_id }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "Load captured payments failed", e)
+            emptyMap()
+        }
+    }
 
     /** Latest PayPal payment row for an appointment, or null. RLS limits owners to their own. */
     suspend fun getLatestPayment(appointmentId: String): AppointmentPayment? = try {

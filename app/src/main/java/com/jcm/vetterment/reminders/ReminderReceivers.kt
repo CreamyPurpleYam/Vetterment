@@ -13,6 +13,15 @@ class PrescriptionReminderReceiver : BroadcastReceiver() {
     }
 }
 
+/** Fires at an appointment reminder time: shows it and arms the next one. */
+class AppointmentReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != AppointmentReminders.ACTION_FIRE) return
+        val id = intent.getStringExtra(AppointmentReminders.EXTRA_ID) ?: return
+        AppointmentReminders.onAlarm(context, id, intent.getStringExtra(AppointmentReminders.EXTRA_KIND))
+    }
+}
+
 /** Alarms are cleared on reboot, app update and clock changes; re-arm them from local storage. */
 class ReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -21,8 +30,10 @@ class ReminderBootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
-            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" ->
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" -> {
                 PrescriptionReminders.rescheduleAll(context)
+                AppointmentReminders.rescheduleAll(context)
+            }
         }
     }
 }

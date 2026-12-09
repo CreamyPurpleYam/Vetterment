@@ -83,7 +83,8 @@ fun StaffDashboardScreen(
         errorMessage = ""
 
         try {
-            // Load appointments
+            // Load appointments (missed visits become EXPIRED first)
+            GetAppointmentData.expireOverdue()
             val loadedAppointments =
                 GetAppointmentData.getAllAppointments()
             appointments = loadedAppointments
@@ -166,23 +167,16 @@ fun StaffDashboardScreen(
         appointments.count {
             it.status == "CONFIRMED"
         }
+    val refundsToSend =
+        appointments.count { it.isRefundRequested }
     val unclaimedCases =
-        activeCases.count {
-            // Only Confinement and Surgery cases are claimed and advanced.
-            it.assigned_vet_id == null && CaseStages.hasTimeline(it.case_type)
-        }
+        casesWaitingToClaim(activeCases).size
     val activeCaseCount =
         activeCases.size
     val patientCount =
         patientList.size
     val todayAppointments =
-        appointments.filter {
-            it.appointment_date == clinicDate()
-        }.filter {
-            it.status == "PENDING" ||
-                    it.status == "CONFIRMED" ||
-                    it.status == "CHECKED_IN"
-        }
+        todaysQueue(appointments)
 
     val needsAttention =
         activeCases.filter {
@@ -197,6 +191,7 @@ fun StaffDashboardScreen(
         pendingAppointments = pendingAppointments,
         checkedInAppointments = checkedInAppointments,
         confirmedAppointments = confirmedAppointments,
+        refundsToSend = refundsToSend,
         activeCases = activeCaseCount,
         unclaimedCases = unclaimedCases,
         totalPatients = patientCount,
@@ -215,6 +210,7 @@ fun StaffDashboardContent(
     pendingAppointments: Int,
     checkedInAppointments: Int,
     confirmedAppointments: Int,
+    refundsToSend: Int = 0,
     activeCases: Int,
     unclaimedCases: Int,
     totalPatients: Int,
@@ -321,6 +317,17 @@ fun StaffDashboardContent(
                             value = unclaimedCases.toString(),
                             onClick = { navController.navigate(CaseRoutes.Cases) }
                         )
+
+                        // PayPal refunds for cancelled missed visits
+                        if (refundsToSend > 0) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            DashboardStatCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                title = "Refunds to send",
+                                value = refundsToSend.toString(),
+                                onClick = { navController.navigate(StaffRoutes.refundAppointments()) }
+                            )
+                        }
                     }
 
                     // Quick actions
@@ -393,26 +400,11 @@ fun StaffDashboardContent(
                     DashboardSection(
                         title = "Today's Queue"
                     ) {
-                        if (todayAppointments.isEmpty()) {
-                            Text(
-                                text = "No appointments for today.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            todayAppointments.take(5).forEach {
-                                AppointmentCard(
-                                    appointment = it,
-                                    petName = petsById[it.pet_id]?.name,
-                                    onClick = {
-                                        it.id?.let { id ->
-                                            navController.navigate(
-                                                AppointmentRoutes.appointmentDetail(id)
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                        }
+                        TodaysQueueList(
+                            navController = navController,
+                            appointments = todayAppointments,
+                            petsById = petsById
+                        )
                     }
 
                     // Recent Activity
@@ -443,6 +435,49 @@ fun StaffDashboardContent(
 }
 
 // Other Functions / Helper Composables
+
+/** Today's appointments still to be seen: pending, confirmed or checked in. */
+internal fun todaysQueue(appointments: List<Appointment>): List<Appointment> {
+    val today = clinicDate()
+    return appointments.filter {
+        it.appointment_date == today && it.status in setOf("PENDING", "CONFIRMED", "CHECKED_IN")
+    }
+}
+
+/** Active Confinement, Surgery and Emergency cases no vet has claimed yet. */
+internal fun casesWaitingToClaim(cases: List<Case>): List<Case> =
+    cases.filter {
+        it.isActiveMedicalCase() && it.assigned_vet_id == null && CaseStages.hasTimeline(it.case_type)
+    }
+
+/** Today's Queue list, shared by the staff dashboard and the vet / head vet home. */
+@Composable
+internal fun TodaysQueueList(
+    navController: NavController,
+    appointments: List<Appointment>,
+    petsById: Map<String, Pet>,
+    limit: Int = 5
+) {
+    if (appointments.isEmpty()) {
+        Text(
+            text = "No appointments for today.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        appointments.take(limit).forEach {
+            AppointmentCard(
+                appointment = it,
+                petName = petsById[it.pet_id]?.name,
+                onClick = {
+                    it.id?.let { id ->
+                        navController.navigate(AppointmentRoutes.appointmentDetail(id))
+                    }
+                }
+            )
+        }
+    }
+}
+
 @Composable
 private fun DashboardSection(
     title: String,
@@ -528,7 +563,7 @@ private fun QuickActionCard(
 }
 
 @Composable
-private fun NeedsAttentionCard(
+internal fun NeedsAttentionCard(
     case: Case,
     petName: String? = null,
     onClick: () -> Unit

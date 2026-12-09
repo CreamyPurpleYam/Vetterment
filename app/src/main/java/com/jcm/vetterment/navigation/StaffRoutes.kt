@@ -13,5 +13,6 @@ object StaffRoutes {
     const val Appointments  = "appointments"
     const val AppointmentList = "appointments?day={day}"
     fun todayAppointments() = "appointments?day=today"
+    fun refundAppointments() = "appointments?day=refunds"
     const val Profile    = "staff_profile"
 }

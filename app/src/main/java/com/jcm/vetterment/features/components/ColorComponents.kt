@@ -11,10 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
-import com.jcm.vetterment.ui.theme.DarkGreen
-import com.jcm.vetterment.ui.theme.MediumGreen
-import com.jcm.vetterment.ui.theme.PrimaryGreen
-import com.jcm.vetterment.ui.theme.SecondaryTextGreen
+import com.jcm.vetterment.ui.theme.bodyGreenText
+import com.jcm.vetterment.ui.theme.secondaryGreenText
+import com.jcm.vetterment.ui.theme.strongGreenText
 import com.jcm.vetterment.ui.theme.vettermentButtonColors
 import com.jcm.vetterment.ui.theme.vettermentTextFieldColors
 import androidx.compose.material.icons.Icons
@@ -83,7 +82,7 @@ fun VettermentOutlinedTextField(
                         } else {
                             "Show password"
                         },
-                        tint = DarkGreen
+                        tint = strongGreenText()
                     )
                 }
             }
@@ -122,7 +121,7 @@ fun VettermentTitle(
         text = text,
         modifier = modifier,
         style = MaterialTheme.typography.headlineMedium,
-        color = PrimaryGreen
+        color = MaterialTheme.colorScheme.primary
     )
 }
 
@@ -135,7 +134,7 @@ fun VettermentSectionTitle(
         text = text,
         modifier = modifier,
         style = MaterialTheme.typography.titleMedium,
-        color = DarkGreen
+        color = strongGreenText()
     )
 }
 
@@ -148,7 +147,7 @@ fun VettermentBody(
         text = text,
         modifier = modifier,
         style = MaterialTheme.typography.bodyMedium,
-        color = MediumGreen
+        color = bodyGreenText()
     )
 }
 
@@ -161,7 +160,7 @@ fun VettermentSecondary(
         text = text,
         modifier = modifier,
         style = MaterialTheme.typography.bodySmall,
-        color = SecondaryTextGreen
+        color = secondaryGreenText()
     )
 }
 

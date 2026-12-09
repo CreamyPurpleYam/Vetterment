@@ -3,9 +3,13 @@ package com.jcm.vetterment.supabase
 import com.jcm.vetterment.features.data_models.Case
 import com.jcm.vetterment.features.data_models.CaseProgress
 import com.jcm.vetterment.features.data_models.VisitDetails
+import com.jcm.vetterment.features.data_models.Profile
+import com.jcm.vetterment.features.data_models.Roles
 import com.jcm.vetterment.features.staff.cases.CaseStages
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
@@ -17,6 +21,14 @@ internal fun Case.isActiveMedicalCase(): Boolean =
 internal fun Case.medicalCaseStatusLabel(): String =
     if (current_status == "DISCHARGED" && !actual_discharge_date.isNullOrBlank()) "Discharged"
     else CaseStages.displayName(current_status)
+
+/**
+ * Case lock (mirrors guard_case_lock in 20261208110000): an unclaimed case is
+ * open to any active vet; a claimed one only to its claiming vet or the head vet.
+ */
+internal fun Case.canBeChangedBy(profile: Profile?): Boolean =
+    profile != null && profile.deactivated_at == null && Roles.isVetLevel(profile.role) &&
+        (assigned_vet_id == null || assigned_vet_id == profile.id || profile.role == Roles.HEAD_VET)
 
 internal class ActiveMedicalCaseException(val cases: List<Case>) : IllegalStateException(
     "This patient already has an active medical case."
@@ -327,6 +339,34 @@ object GetCaseData {
         } catch (e: Exception) {
             e.printStackTrace()
             null
+        }
+    }
+
+    /**
+     * Head vet only: moves a case to another active vet (database function
+     * reassign_case), which also logs the change in the case's progress.
+     * Throws with a message ready to show.
+     */
+    suspend fun reassignCase(caseId: String, vetId: String): Case {
+        return try {
+            SupabaseClient.client.postgrest.rpc(
+                "reassign_case",
+                mapOf("p_case_id" to caseId, "p_vet_id" to vetId)
+            ).decodeAs<Case>()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            val text = e.message.orEmpty()
+            throw IllegalStateException(when {
+                "NOT_ALLOWED" in text -> "Only the head veterinarian can reassign a case."
+                "CASE_CLOSED" in text -> "This case is already closed."
+                "SAME_VET" in text -> "The case is already assigned to this veterinarian."
+                "INVALID_VET" in text -> "Choose an active veterinarian."
+                "Could not find the function" in text || "PGRST202" in text ->
+                    "Reassigning isn't set up on the server yet. Run the case lock SQL first."
+                else -> "Unable to confirm the reassignment. Check the case before retrying."
+            })
         }
     }
 

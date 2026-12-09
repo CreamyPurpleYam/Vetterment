@@ -7,6 +7,9 @@
 [functions.capture-paypal-order]
   verify_jwt = true
 
+[functions.refund-paypal-payment]
+  verify_jwt = true
+
 # PayPal redirects the buyer's browser here (no Supabase JWT), so it must be
 # public. It only redirects to vetterment://payment and touches no data.
 [functions.paypal-return]

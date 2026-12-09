@@ -24,6 +24,14 @@ import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
+import com.jcm.vetterment.supabase.FollowUpData
+import com.jcm.vetterment.features.data_models.CaseProgress
+import com.jcm.vetterment.features.data_models.FollowUpRequest
+import com.jcm.vetterment.features.components.CaseFollowUpLinks
+import com.jcm.vetterment.features.components.OwnerFollowUpRequestCard
+import com.jcm.vetterment.features.components.SurgeryEstimateSection
+import com.jcm.vetterment.navigation.PetOwnerRoutes
+import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -37,6 +45,11 @@ fun PetOwnerCaseDetailScreen(
     var assignedVet by remember { mutableStateOf<Profile?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf("") }
+    var progress by remember { mutableStateOf<List<CaseProgress>>(emptyList()) }
+    var previousCase by remember { mutableStateOf<Case?>(null) }
+    var followUpCases by remember { mutableStateOf<List<Case>>(emptyList()) }
+    var followUpRequests by remember { mutableStateOf<List<FollowUpRequest>>(emptyList()) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(caseId) {
         isLoading = true
@@ -51,6 +64,11 @@ fun PetOwnerCaseDetailScreen(
             assignedVet = fetchedCase.assigned_vet_id?.let {
                 GetProfileData.getProfileById(it)
             }
+            // Surgery start time for the estimate; links to related visits; the vet's follow-up requests.
+            if (fetchedCase.case_type == "SURGERY") progress = GetCaseData.getProgressForCase(caseId)
+            previousCase = fetchedCase.previous_case_id?.let { GetCaseData.getCaseById(it) }
+            followUpCases = FollowUpData.followUpsOf(caseId)
+            followUpRequests = FollowUpData.requestsForCase(caseId).filter { it.isOpen }
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = "Unable to load this medical record."
@@ -65,7 +83,25 @@ fun PetOwnerCaseDetailScreen(
         assignedVet = assignedVet,
         isLoading = isLoading,
         errorMessage = errorMessage,
-        onBackClick = { navController.popBackStack() }
+        onBackClick = { navController.popBackStack() },
+        progress = progress,
+        previousCase = previousCase,
+        followUpCases = followUpCases,
+        followUpRequests = followUpRequests,
+        onOpenCase = { other -> other.id?.let { navController.navigate(PetOwnerRoutes.caseDetail(it)) } },
+        onBookVisit = { navController.navigate(PetOwnerRoutes.BookAppointment) },
+        onMarkSeen = { request ->
+            scope.launch {
+                try {
+                    val seen = request.id?.let { FollowUpData.acknowledge(it) }
+                    if (seen != null) followUpRequests = followUpRequests.map { if (it.id == seen.id) seen else it }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
     )
 }
 
@@ -79,7 +115,14 @@ fun PetOwnerCaseDetailContent(
     assignedVet: Profile?,
     isLoading: Boolean,
     errorMessage: String,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    progress: List<CaseProgress> = emptyList(),
+    previousCase: Case? = null,
+    followUpCases: List<Case> = emptyList(),
+    followUpRequests: List<FollowUpRequest> = emptyList(),
+    onOpenCase: (Case) -> Unit = {},
+    onBookVisit: () -> Unit = {},
+    onMarkSeen: (FollowUpRequest) -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -128,7 +171,14 @@ fun PetOwnerCaseDetailContent(
                 case != null -> PetOwnerCaseDetailBody(
                     case = case,
                     pet = pet,
-                    assignedVet = assignedVet
+                    assignedVet = assignedVet,
+                    progress = progress,
+                    previousCase = previousCase,
+                    followUpCases = followUpCases,
+                    followUpRequests = followUpRequests,
+                    onOpenCase = onOpenCase,
+                    onBookVisit = onBookVisit,
+                    onMarkSeen = onMarkSeen
                 )
             }
         }
@@ -141,7 +191,14 @@ fun PetOwnerCaseDetailContent(
 private fun PetOwnerCaseDetailBody(
     case: Case,
     pet: Pet?,
-    assignedVet: Profile?
+    assignedVet: Profile?,
+    progress: List<CaseProgress> = emptyList(),
+    previousCase: Case? = null,
+    followUpCases: List<Case> = emptyList(),
+    followUpRequests: List<FollowUpRequest> = emptyList(),
+    onOpenCase: (Case) -> Unit = {},
+    onBookVisit: () -> Unit = {},
+    onMarkSeen: (FollowUpRequest) -> Unit = {}
 ) {
     val stages = CaseStages.stagesFor(case.case_type)
     val currentIndex = stages.indexOf(case.current_status)
@@ -154,6 +211,20 @@ private fun PetOwnerCaseDetailBody(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // ── Vet asked for a follow-up visit (in-app notice) ─────────────────
+        followUpRequests.forEach { request ->
+            OwnerFollowUpRequestCard(
+                request = request,
+                petName = pet?.name,
+                onOpenCase = null,
+                onBookVisit = onBookVisit,
+                onMarkSeen = if (request.status == FollowUpRequest.STATUS_REQUESTED) { { onMarkSeen(request) } } else null
+            )
+        }
+
+        // ── Printable copy of a finished visit (not shown before the vet is done) ──
+        com.jcm.vetterment.features.components.PrintVisitRecordButton(case, pet, Modifier.fillMaxWidth())
+
         // ── Pet summary card ──────────────────────────────────────────────
         if (pet != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -196,7 +267,7 @@ private fun PetOwnerCaseDetailBody(
             }
         }
 
-        // ── Timeline (Confinement and Surgery only) ───────────────────────
+        // ── Timeline (Confinement, Surgery and Emergency) ─────────────────
         if (CaseStages.hasTimeline(case.case_type)) {
             HorizontalDivider()
             Text(
@@ -206,6 +277,10 @@ private fun PetOwnerCaseDetailBody(
             )
             CaseTimeline(stages = stages, currentIndex = currentIndex)
         }
+        SurgeryEstimateSection(case, progress, onEditClick = null)
+
+        // ── Related visits (follow-up of an earlier case, later follow-ups) ──
+        CaseFollowUpLinks(previous = previousCase, followUps = followUpCases, onOpenCase = onOpenCase)
 
         // ── 3D model from the vet (Confinement and Surgery only, read-only) ──
         CaseVisualizationSection(case, canManage = false, petName = pet?.name, showWhenEmpty = true, ownerView = true)

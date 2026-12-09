@@ -26,6 +26,7 @@ import java.time.LocalDate
  * Dose times are suggested from the frequency; the vet can change them. They
  * drive the owner's schedule and in-app reminders.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrescribeMedicineDialog(
     petId: String,
@@ -40,7 +41,11 @@ fun PrescribeMedicineDialog(
     // ─── Logic ──────────────────────────────────────────────────────────────
     val frequencies = PrescriptionSchedule.FREQUENCIES.map { it.first }
     var medicine by remember { mutableStateOf(existing?.medicine_name ?: "") }
-    var dose by remember { mutableStateOf(existing?.dose ?: "") }
+    // Dose = amount typed as a number + a unit picked from a fixed list; saved as "250 mg".
+    val parsedDose = remember { parseDose(existing?.dose) }
+    var doseAmount by remember { mutableStateOf(parsedDose.first) }
+    var doseUnit by remember { mutableStateOf(parsedDose.second) }
+    var unitMenuOpen by remember { mutableStateOf(false) }
     var frequency by remember {
         mutableStateOf(existing?.frequency?.let { f -> frequencies.firstOrNull { it.equals(f, true) } ?: f } ?: frequencies.first())
     }
@@ -59,7 +64,8 @@ fun PrescribeMedicineDialog(
         val days = durationText.trim().toIntOrNull()
         validationError = when {
             medicine.isBlank() -> "Enter the medicine name."
-            dose.isBlank() -> "Enter the dose."
+            doseAmount.isBlank() -> "Enter the dose amount."
+            doseAmount.toBigDecimalOrNull()?.let { it.signum() > 0 } != true -> "Dose amount must be a number above 0."
             times == null -> "Enter dose times like 08:00, 20:00 (24-hour)."
             !asNeeded && times.isEmpty() -> "Enter at least one dose time."
             !ongoing && (days == null || days !in 1..365) -> "Duration must be 1 to 365 days."
@@ -71,7 +77,7 @@ fun PrescribeMedicineDialog(
             (existing ?: Prescription(pet_id = petId, case_id = caseId, medicine_name = "", dose = "", frequency = "", start_date = ""))
                 .copy(
                     medicine_name = medicine.trim(),
-                    dose = dose.trim(),
+                    dose = formatDose(doseAmount, doseUnit),
                     frequency = frequency,
                     dose_times = times,
                     duration_days = if (ongoing) null else days,
@@ -101,11 +107,42 @@ fun PrescribeMedicineDialog(
                     label = { Text("Medicine *") }, singleLine = true, enabled = !isSaving,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = dose, onValueChange = { dose = it; validationError = "" },
-                    label = { Text("Dose *") }, placeholder = { Text("e.g. 250 mg, 1 tablet") },
-                    singleLine = true, enabled = !isSaving, modifier = Modifier.fillMaxWidth()
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    OutlinedTextField(
+                        value = doseAmount,
+                        onValueChange = { input ->
+                            // Digits and one decimal point, e.g. 0.5 or 250.
+                            val cleaned = input.filter { it.isDigit() || it == '.' }
+                            if (cleaned.count { it == '.' } <= 1 && cleaned.length <= 7) doseAmount = cleaned
+                            validationError = ""
+                        },
+                        label = { Text("Dose *") }, placeholder = { Text("e.g. 250") },
+                        singleLine = true, enabled = !isSaving,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExposedDropdownMenuBox(
+                        expanded = unitMenuOpen,
+                        onExpandedChange = { if (!isSaving) unitMenuOpen = it },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        OutlinedTextField(
+                            value = doseUnit, onValueChange = {}, readOnly = true, enabled = !isSaving,
+                            label = { Text("Unit") }, singleLine = true,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(unitMenuOpen) },
+                            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, !isSaving).fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(expanded = unitMenuOpen, onDismissRequest = { unitMenuOpen = false }) {
+                            DOSE_UNITS.forEach { unit ->
+                                DropdownMenuItem(text = { Text(unit) }, onClick = {
+                                    doseUnit = unit
+                                    unitMenuOpen = false
+                                    validationError = ""
+                                })
+                            }
+                        }
+                    }
+                }
                 Text("Frequency", style = MaterialTheme.typography.labelMedium)
                 ListFilters(frequencies, frequency) { selected ->
                     if (isSaving) return@ListFilters
@@ -154,4 +191,37 @@ fun PrescribeMedicineDialog(
             TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
         }
     )
+}
+
+// ─── Functions ──────────────────────────────────────────────────────────────────
+
+/** Fixed dose units the vet picks from (singular; countable ones get an "s" when the amount isn't 1). */
+internal val DOSE_UNITS = listOf("mg", "mcg", "g", "mL", "IU", "tablet", "capsule", "drop", "puff", "sachet", "application")
+private val COUNTABLE_UNITS = setOf("tablet", "capsule", "drop", "puff", "sachet", "application")
+
+/** "2" + "tablet" -> "2 tablets"; "0.5" + "mL" -> "0.5 mL". */
+internal fun formatDose(amount: String, unit: String): String {
+    val number = amount.trim().toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: amount.trim()
+    val plural = unit in COUNTABLE_UNITS && number != "1"
+    return "$number ${if (plural) unit + "s" else unit}"
+}
+
+/**
+ * Splits a saved dose ("250 mg", "1 tablet", "2 Tablets") into amount and unit.
+ * Older free-text doses that don't match keep their leading number (if any)
+ * and fall back to mg, so the vet re-picks the unit when editing.
+ */
+internal fun parseDose(dose: String?): Pair<String, String> {
+    val text = dose?.trim().orEmpty()
+    val match = Regex("""^(\d+(?:\.\d+)?)\s*(.*)$""").find(text)
+    val amount = match?.groupValues?.get(1).orEmpty()
+    val rest = match?.groupValues?.get(2)?.trim()?.lowercase().orEmpty()
+    val unit = DOSE_UNITS.firstOrNull { u -> rest == u.lowercase() || rest == u.lowercase() + "s" }
+        ?: when (rest) {
+            "ml", "cc" -> "mL"
+            "tab", "tabs" -> "tablet"
+            "cap", "caps" -> "capsule"
+            else -> DOSE_UNITS.first()
+        }
+    return amount to unit
 }

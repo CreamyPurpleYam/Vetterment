@@ -226,6 +226,9 @@ fun AppRoot() {
             composable(HeadVetRoutes.Schedules) {
                 HeadVetOnly { VetSchedulesScreen(navController) }
             }
+            composable(HeadVetRoutes.MonthlyReport) {
+                HeadVetOnly { com.jcm.vetterment.features.branchmanager.MonthlyReportScreen(navController) }
+            }
             composable(HeadVetRoutes.Patients) {
                 PatientsScreen(navController)
             }
@@ -279,7 +282,11 @@ fun AppRoot() {
 
             // ── Staff — Appointments ──────────────────────────────────────────────
             composable(StaffRoutes.AppointmentList, arguments = listOf(navArgument("day") { defaultValue = "all" })) { entry ->
-                AppointmentsScreen(navController, todayOnly = entry.arguments?.getString("day") == "today")
+                AppointmentsScreen(
+                    navController,
+                    todayOnly = entry.arguments?.getString("day") == "today",
+                    refundsOnly = entry.arguments?.getString("day") == "refunds"
+                )
             }
             composable(AppointmentRoutes.AppointmentDetail) { backStackEntry ->
                 val appointmentId = backStackEntry.arguments?.getString("appointmentId")

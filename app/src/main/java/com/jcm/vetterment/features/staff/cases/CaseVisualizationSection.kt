@@ -196,7 +196,14 @@ internal fun CaseVisualizationSection(
             (pending.phase == "generation_failed" && !pending.terminal_failure)
         )
 
-    OutlinedCard(Modifier.fillMaxWidth()) {
+    // Explicit surface + text colors so the card reads the same in light and dark mode.
+    OutlinedCard(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        )
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 if (ownerView) "3D model of $name" else "3D Patient Model",

@@ -32,6 +32,9 @@
             android:name=".reminders.PrescriptionReminderReceiver"
             android:exported="false" />
         <receiver
+            android:name=".reminders.AppointmentReminderReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".reminders.ReminderBootReceiver"
             android:exported="true">
             <intent-filter>

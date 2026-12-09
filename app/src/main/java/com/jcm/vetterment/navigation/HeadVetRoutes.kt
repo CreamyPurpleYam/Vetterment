@@ -9,6 +9,7 @@ object HeadVetRoutes {
     const val Appointments = "head_vet_appointments"
     const val Schedules = "head_vet_schedules"
     const val Profile = "head_vet_profile"
+    const val MonthlyReport = "head_vet_monthly_report"
 }
 
 // Deprecated alias for backwards compatibility

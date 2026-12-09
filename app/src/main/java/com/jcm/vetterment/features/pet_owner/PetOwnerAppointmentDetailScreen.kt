@@ -8,7 +8,11 @@ import com.jcm.vetterment.features.components.PayPalCheckoutResult
 import com.jcm.vetterment.features.components.PaymentStatusChip
 import com.jcm.vetterment.features.components.rememberHoldRemaining
 import com.jcm.vetterment.features.components.startPayPalCheckout
-import com.jcm.vetterment.supabase.BOOKING_FEE_LABEL
+import com.jcm.vetterment.features.components.CancelExpiredDialog
+import com.jcm.vetterment.features.components.ExpiredBookingCard
+import com.jcm.vetterment.features.components.RescheduleDialog
+import com.jcm.vetterment.features.components.RescheduleHistoryText
+import com.jcm.vetterment.reminders.AppointmentReminders
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -44,6 +48,8 @@ fun PetOwnerAppointmentDetailScreen(
     var cancelError by remember { mutableStateOf("") }
     var isOpeningPayPal by remember { mutableStateOf(false) }
     var payError by remember { mutableStateOf("") }
+    var showRescheduleDialog by remember { mutableStateOf(false) }
+    var showCancelExpiredDialog by remember { mutableStateOf(false) }
     BackHandler(enabled = isCancelling) {}
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -74,6 +80,8 @@ fun PetOwnerAppointmentDetailScreen(
         isLoading = true
         errorMessage = ""
         try {
+            // Bring missed visits up to date (EXPIRED / lapsed) before showing it.
+            GetAppointmentData.expireOverdue()
             val appt = GetAppointmentData.getAppointmentById(appointmentId) ?: run {
                 errorMessage = "Appointment not found."
                 return@LaunchedEffect
@@ -99,8 +107,36 @@ fun PetOwnerAppointmentDetailScreen(
         onPayNowClick = ::payNow,
         onBackClick = { if (!isCancelling) navController.popBackStack() },
         onCancelClick = { if (!isCancelling) { cancelError = ""; showCancelDialog = true } },
-        onViewRecordClick = { caseId -> navController.navigate(PetOwnerRoutes.caseDetail(caseId)) }
+        onViewRecordClick = { caseId -> navController.navigate(PetOwnerRoutes.caseDetail(caseId)) },
+        onRescheduleClick = { showRescheduleDialog = true },
+        onCancelExpiredClick = { showCancelExpiredDialog = true }
     )
+
+    appointment?.takeIf { showRescheduleDialog }?.let { current ->
+        RescheduleDialog(
+            appointment = current,
+            forOwner = true,
+            onDismiss = { showRescheduleDialog = false },
+            onRescheduled = { saved ->
+                appointment = saved
+                showRescheduleDialog = false
+                AppointmentReminders.upsert(context, saved, pet?.name)
+            }
+        )
+    }
+
+    appointment?.takeIf { showCancelExpiredDialog }?.let { current ->
+        CancelExpiredDialog(
+            appointment = current,
+            forOwner = true,
+            onDismiss = { showCancelExpiredDialog = false },
+            onCancelled = { saved ->
+                appointment = saved
+                showCancelExpiredDialog = false
+                AppointmentReminders.upsert(context, saved, pet?.name)
+            }
+        )
+    }
 
     if (showCancelDialog) {
         AlertDialog(
@@ -110,7 +146,7 @@ fun PetOwnerAppointmentDetailScreen(
             text = {
                 Text(cancelError.ifBlank {
                     if (appointment?.payment_status == Appointment.PAYMENT_PAID)
-                        "Cancel this appointment? Refunds of the $BOOKING_FEE_LABEL booking fee are handled at the clinic."
+                        "Cancel this appointment? Refunds are handled at the clinic."
                     else "Cancel this appointment?"
                 })
             },
@@ -162,7 +198,9 @@ fun PetOwnerAppointmentDetailContent(
     onPayNowClick: () -> Unit = {},
     onBackClick: () -> Unit,
     onCancelClick: () -> Unit,
-    onViewRecordClick: (String) -> Unit = {}
+    onViewRecordClick: (String) -> Unit = {},
+    onRescheduleClick: () -> Unit = {},
+    onCancelExpiredClick: () -> Unit = {}
 ) {
     Scaffold(
         topBar = {
@@ -201,7 +239,9 @@ fun PetOwnerAppointmentDetailContent(
                     payError = payError,
                     onPayNowClick = onPayNowClick,
                     onCancelClick = onCancelClick,
-                    onViewRecordClick = onViewRecordClick
+                    onViewRecordClick = onViewRecordClick,
+                    onRescheduleClick = onRescheduleClick,
+                    onCancelExpiredClick = onCancelExpiredClick
                 )
             }
         }
@@ -220,10 +260,13 @@ private fun PetOwnerAppointmentDetailBody(
     payError: String,
     onPayNowClick: () -> Unit,
     onCancelClick: () -> Unit,
-    onViewRecordClick: (String) -> Unit = {}
+    onViewRecordClick: (String) -> Unit = {},
+    onRescheduleClick: () -> Unit = {},
+    onCancelExpiredClick: () -> Unit = {}
 ) {
     val isCancellable = appointment.status in listOf("PENDING", "CONFIRMED", "RESCHEDULED")
-    val isTerminal = appointment.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW")
+    // EXPIRED has its own card (reschedule / cancel) instead of the status message.
+    val isTerminal = appointment.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW", Appointment.STATUS_EXPIRED)
 
     Column(
         modifier = Modifier
@@ -246,6 +289,16 @@ private fun PetOwnerAppointmentDetailBody(
                 style = MaterialTheme.typography.titleLarge
             )
             OwnerAppointmentStatusChip(status = appointment.status)
+        }
+
+        // ── Missed visit: reschedule or cancel ────────────────────────────
+        if (appointment.isExpired) {
+            ExpiredBookingCard(
+                appointment = appointment,
+                forOwner = true,
+                onReschedule = onRescheduleClick,
+                onCancel = onCancelExpiredClick
+            )
         }
 
         // ── Pet info ──────────────────────────────────────────────────────
@@ -287,6 +340,10 @@ private fun PetOwnerAppointmentDetailBody(
             color = MaterialTheme.colorScheme.primary
         )
         OwnerDetailRow("Date", DisplayFormat.date(appointment.appointment_date))
+        RescheduleHistoryText(appointment)
+        appointment.cancellation_reason?.takeIf { appointment.status == "CANCELLED" }?.let {
+            OwnerDetailRow("Cancelled", it)
+        }
         appointment.scheduledTime?.let { OwnerDetailRow("Time", DisplayFormat.time(it)) }
         appointment.reason?.takeIf { it.isNotBlank() }?.let {
             OwnerDetailRow("Reason", it)
@@ -295,8 +352,11 @@ private fun PetOwnerAppointmentDetailBody(
             OwnerDetailRow("Clinic Notes", it)
         }
 
-        // Initial doctor's fee for this appointment type (not the final bill)
-        if (appointment.status !in listOf("CANCELLED", "NO_SHOW")) {
+        // Initial doctor's fee for this appointment type (not the final bill).
+        // Owner bookings pay it through PayPal (section below); clinic-made
+        // bookings such as vet follow-ups pay it at the clinic.
+        if (appointment.status !in listOf("CANCELLED", "NO_SHOW") &&
+            appointment.payment_status == Appointment.PAYMENT_NOT_REQUIRED) {
             OutlinedCard(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -321,7 +381,7 @@ private fun PetOwnerAppointmentDetailBody(
             }
         }
 
-        // ── Booking fee (PayPal) ──────────────────────────────────────────
+        // ── Doctor's fee paid with PayPal ─────────────────────────────────
         if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
             OwnerPaymentSection(appointment, isOpeningPayPal, payError, onPayNowClick)
         }
@@ -332,11 +392,13 @@ private fun PetOwnerAppointmentDetailBody(
                 Text(
                     text = when (appointment.status) {
                         "PENDING"     -> if (appointment.payment_status == Appointment.PAYMENT_UNPAID)
-                            "Complete the $BOOKING_FEE_LABEL PayPal booking fee to confirm this appointment."
+                            "Pay the doctor's fee with PayPal to confirm this appointment."
                             else "Waiting for the clinic to confirm your appointment."
                         "CONFIRMED"   -> "Your appointment is confirmed. Bring your pet to the clinic on this date; pets are seen first-come, first-served."
                         "RESCHEDULED" -> "Your appointment has been rescheduled. Please review the updated appointment details."
-                        "CHECKED_IN"  -> "You have checked in. Please wait to be called."
+                        "CHECKED_IN"  -> if (appointment.isAwaitingVet)
+                            "Vitals taken, awaiting vet. The veterinarian will examine your pet next."
+                            else "You have checked in. Please wait to be called."
                         else          -> ""
                     },
                     modifier = Modifier.padding(16.dp),
@@ -386,7 +448,7 @@ private fun PetOwnerAppointmentDetailBody(
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Booking-fee status with "Pay now" while the 15-minute hold is running. */
+/** Doctor's fee paid with PayPal, with "Pay" while the 15-minute hold is running. */
 @Composable
 private fun OwnerPaymentSection(
     appointment: Appointment,
@@ -405,13 +467,24 @@ private fun OwnerPaymentSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Booking fee (PayPal)", style = MaterialTheme.typography.labelLarge)
-                Text(BOOKING_FEE_LABEL, style = MaterialTheme.typography.titleMedium)
+                Text("Doctor's fee (PayPal)", style = MaterialTheme.typography.labelLarge)
+                Text("₱${GetAppointmentData.doctorFee(appointment.appointment_type)}", style = MaterialTheme.typography.titleMedium)
             }
             PaymentStatusChip(appointment)
-            if (appointment.payment_status == Appointment.PAYMENT_PAID) {
+            val paymentNote = when {
+                appointment.isRefundRequested ->
+                    "Your ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} doctor's fee will be returned to your PayPal account once clinic staff approve the refund, usually within 1-2 days."
+                appointment.isRefunded ->
+                    "Your ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} doctor's fee was refunded to your PayPal account. It can take a few days to show in PayPal."
+                appointment.isExpired ->
+                    "Your payment carries over if you reschedule. If you cancel or don't reschedule in time, it's refunded to your PayPal after staff approve it."
+                appointment.payment_status == Appointment.PAYMENT_PAID ->
+                    "Refunds are handled at the clinic."
+                else -> null
+            }
+            paymentNote?.let {
                 Text(
-                    "Refunds are handled at the clinic.",
+                    it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -425,7 +498,7 @@ private fun OwnerPaymentSection(
                     enabled = !isOpeningPayPal,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (isOpeningPayPal) SubmissionProgress("Opening PayPal…") else Text("Pay now with PayPal")
+                    if (isOpeningPayPal) SubmissionProgress("Opening PayPal…") else Text("Pay ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} with PayPal")
                 }
             }
         }

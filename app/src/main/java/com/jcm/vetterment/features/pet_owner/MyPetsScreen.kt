@@ -989,7 +989,12 @@ private fun findRecentHealthActivity(cases: List<Case>, appointments: List<Appoi
         activities.add(HealthActivityItem(
             title = appt.appointment_type.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() },
             date = appt.appointment_date,
-            summary = appt.reason?.takeIf { it.isNotBlank() } ?: "Visit completed",
+            // A checked-in visit with only triage vitals is not a completed visit yet.
+            summary = when {
+                appt.isAwaitingVet -> "Vitals taken, awaiting vet"
+                appt.status == "CHECKED_IN" -> "Checked in"
+                else -> appt.reason?.takeIf { it.isNotBlank() } ?: "Visit completed"
+            },
             type = "appointment",
             id = appt.id
         ))

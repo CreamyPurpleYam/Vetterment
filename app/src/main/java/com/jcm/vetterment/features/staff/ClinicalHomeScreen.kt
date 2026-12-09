@@ -25,6 +25,8 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
     var showSchedule by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
+            // Missed visits become EXPIRED before counting today's appointments.
+            com.jcm.vetterment.supabase.GetAppointmentData.expireOverdue()
             overview = loadClinicalOverview()
         } catch (e: CancellationException) {
             throw e
@@ -44,8 +46,15 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
                 item {
                     val today = clinicDate()
                     OverviewCard("Today's appointments", summary.appointments.count {
-                        it.appointment_date == today && it.status !in setOf("CANCELLED", "NO_SHOW")
+                        it.appointment_date == today && it.status !in setOf("CANCELLED", "NO_SHOW", "EXPIRED")
                     }) { navController.navigate(StaffRoutes.todayAppointments()) }
+                }
+                summary.appointments.count { it.isRefundRequested }.takeIf { it > 0 }?.let { refunds ->
+                    item {
+                        OverviewCard("Refunds to send", refunds) {
+                            navController.navigate(StaffRoutes.refundAppointments())
+                        }
+                    }
                 }
                 item {
                     OverviewCard("Active patients", summary.patients.count { it.active_status != NO_ONGOING_CARE }) {
@@ -62,6 +71,30 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
                         navController.navigate(StaffRoutes.patientsByStatus(READY_FOR_PICKUP))
                     }
                 }
+                val waiting = casesWaitingToClaim(summary.cases)
+                item { QueueHeading("Cases waiting to claim", waiting.size) }
+                if (waiting.isEmpty()) {
+                    item { EmptyNote("No cases are waiting for a vet.") }
+                } else {
+                    items(waiting.take(5), key = { it.id ?: it.pet_id }) { case ->
+                        NeedsAttentionCard(case = case, petName = summary.petsById[case.pet_id]?.name) {
+                            case.id?.let { navController.navigate(CaseRoutes.caseDetails(it)) }
+                        }
+                    }
+                    if (waiting.size > 5) {
+                        item { TextButton(onClick = { navController.navigate(CaseRoutes.Cases) }) { Text("View all cases") } }
+                    }
+                }
+                val queue = todaysQueue(summary.appointments)
+                item { QueueHeading("Today's queue", queue.size) }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TodaysQueueList(navController, queue, summary.petsById)
+                        if (queue.size > 5) {
+                            TextButton(onClick = { navController.navigate(StaffRoutes.todayAppointments()) }) { Text("View all") }
+                        }
+                    }
+                }
                 if (head) {
                     item { OverviewCard("Clinic appointments", summary.appointments.size) { navController.navigate(StaffRoutes.Appointments) } }
                     item { OverviewCard("Registered patients", summary.patients.size) { navController.navigate(StaffRoutes.patientsByStatus("All Patients")) } }
@@ -69,6 +102,7 @@ fun ClinicalHomeScreen(navController: NavController, head: Boolean) {
             }
             item { OutlinedButton(onClick = { showSchedule = true }) { Text("My schedule") } }
             if (head) {
+                item { Button(onClick = { navController.navigate(HeadVetRoutes.MonthlyReport) }) { Text("Monthly report") } }
                 item { OutlinedButton(onClick = { navController.navigate(HeadVetRoutes.StaffList) }) { Text("Employee roster") } }
                 item { OutlinedButton(onClick = { navController.navigate(HeadVetRoutes.Schedules) }) { Text("Manage schedules") } }
             }
@@ -105,6 +139,19 @@ private fun OwnScheduleDialog(onDismiss: () -> Unit) {
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+}
+
+@Composable
+private fun QueueHeading(label: String, count: Int) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Text(count.toString(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun EmptyNote(text: String) {
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

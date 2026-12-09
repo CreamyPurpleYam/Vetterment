@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="patient_photos" path="patient-capture/" />
+    <!-- Printable visit records shared as PDF (VisitRecordPdf.kt) -->
+    <cache-path name="visit_records" path="visit-records/" />
 </paths>

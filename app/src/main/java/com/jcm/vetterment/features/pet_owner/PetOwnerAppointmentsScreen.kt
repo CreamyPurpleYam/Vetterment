@@ -53,6 +53,7 @@ fun PetOwnerAppointmentsScreen(navController: NavController) {
 
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
     var petNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     var isLoading by remember { mutableStateOf(true) }
 
@@ -76,10 +77,12 @@ fun PetOwnerAppointmentsScreen(navController: NavController) {
 
             }
 
+            GetAppointmentData.expireOverdue()
             appointments = GetAppointmentData.getAppointmentsForOwner(profile.id, reportFailure = true)
             // Pet names label each card; a failed lookup just leaves the name off.
             petNames = runCatching { GetPetData.getPetsForOwner(profile.id) }.getOrDefault(emptyList())
                 .mapNotNull { pet -> pet.id?.let { it to pet.name } }.toMap()
+            com.jcm.vetterment.reminders.AppointmentReminders.sync(context, appointments, petNames)
 
         } catch (e: Exception) {
 
@@ -158,6 +161,9 @@ fun PetOwnerAppointmentsContent(
     var visible by remember(query, type, status) { mutableIntStateOf(25) }
     val page = filtered.sortedBy { it.status in listOf("COMPLETED", "CANCELLED", "NO_SHOW") }.take(visible)
     // Section ordering: action-needed first, historical last
+
+    // Missed visits the owner can still act on (reschedule or cancel).
+    val missed = page.filter { it.isExpired }.sortedBy { it.reschedule_deadline }
 
     val upcoming = page.filter {
 
@@ -268,6 +274,18 @@ fun PetOwnerAppointmentsContent(
                 contentPadding = PaddingValues(bottom = 80.dp)
 
             ) {
+
+                if (missed.isNotEmpty()) {
+                    item { OwnerApptSectionHeader("Missed visits", missed.size) }
+                    items(missed) { appt ->
+                        com.jcm.vetterment.features.components.MissedVisitBanner(
+                            appointment = appt,
+                            petName = petNames[appt.pet_id],
+                            onClick = { onAppointmentClick(appt) }
+                        )
+                    }
+                    item { Spacer(Modifier.height(4.dp)) }
+                }
 
                 if (upcoming.isNotEmpty()) {
 
@@ -438,15 +456,17 @@ fun OwnerAppointmentCard(appointment: Appointment, petName: String? = null, onCl
 
                 }
 
-                // Initial doctor's fee for the appointment type (payable at the clinic)
+                // Initial doctor's fee: paid with PayPal for owner bookings,
+                // at the clinic for clinic-made bookings (vet follow-ups).
                 if (appointment.status !in listOf("CANCELLED", "NO_SHOW")) {
+                    val feePlace = if (appointment.payment_status == Appointment.PAYMENT_NOT_REQUIRED) "at clinic" else "PayPal"
                     Text(
-                        text = "Doctor's fee: ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} (at clinic)",
+                        text = "Doctor's fee: ₱${GetAppointmentData.doctorFee(appointment.appointment_type)} ($feePlace)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                // PayPal booking fee state (owner bookings only)
+                // PayPal payment state (owner bookings only)
                 if (appointment.payment_status != Appointment.PAYMENT_NOT_REQUIRED) {
                     Spacer(modifier = Modifier.height(4.dp))
                     PaymentStatusChip(appointment)
@@ -480,6 +500,8 @@ fun OwnerAppointmentStatusChip(status: String) {
 
         "RESCHEDULED" -> MaterialTheme.colorScheme.secondaryContainer
 
+        Appointment.STATUS_EXPIRED -> com.jcm.vetterment.features.components.expiredContainerColor()
+
         "CANCELLED",
 
         "NO_SHOW"     -> MaterialTheme.colorScheme.errorContainer
@@ -499,6 +521,8 @@ fun OwnerAppointmentStatusChip(status: String) {
         "COMPLETED"   -> MaterialTheme.colorScheme.onTertiaryContainer
 
         "RESCHEDULED" -> MaterialTheme.colorScheme.onSecondaryContainer
+
+        Appointment.STATUS_EXPIRED -> com.jcm.vetterment.features.components.expiredContentColor()
 
         "CANCELLED",
 

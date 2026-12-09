@@ -2,6 +2,7 @@ package com.jcm.vetterment.features.staff.patients
 
 import com.jcm.vetterment.features.staff.cases.PatientModelPreview
 import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.canBeChangedBy
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -61,8 +62,8 @@ fun PetDetailsScreen(
     var isSaving by remember { mutableStateOf(false) }
     var showFollowUpDialog by remember { mutableStateOf(false) }
     var isSchedulingFollowUp by remember { mutableStateOf(false) }
-    var followUpSuccess by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var editWriteError by remember { mutableStateOf("") }
     var followUpError by remember { mutableStateOf("") }
     var vaccinations by remember { mutableStateOf<List<Vaccination>>(emptyList()) }
@@ -85,13 +86,16 @@ fun PetDetailsScreen(
     var showVisitDialog by remember { mutableStateOf(false) }
     var isSavingVisit by remember { mutableStateOf(false) }
     var visitWriteError by remember { mutableStateOf("") }
+    var currentProfile by remember { mutableStateOf<Profile?>(null) }
+    var caseVetNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     BackHandler(enabled = isSaving || isSchedulingFollowUp || isSavingVaccination || isSavingPrescription || isSavingVisit) {}
 
     LaunchedEffect(petId) {
         isLoading = true
         errorMessage = ""
         try {
-            clinicalRole = GetProfileData.getCurrentRole()
+            currentProfile = GetProfileData.getCurrentProfile()
+            clinicalRole = currentProfile?.role ?: GetProfileData.getCurrentRole()
             val fetchedPet = GetPetData.getPetById(petId, includeInactive = true)
             if (fetchedPet == null) {
                 errorMessage = "Patient not found."
@@ -99,6 +103,7 @@ fun PetDetailsScreen(
                 pet = fetchedPet
                 owner = GetProfileData.getProfileById(fetchedPet.owner_id)
                 cases = GetCaseData.getCasesForPet(petId, reportFailure = true)
+                caseVetNames = loadVetNames(cases.mapNotNull { it.assigned_vet_id })
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -297,7 +302,6 @@ fun PetDetailsScreen(
             onDismiss = {
                 showFollowUpDialog = false
                 followUpError = ""
-                followUpSuccess = false
             },
             onSchedule = { date, time, reason ->
                 if (isSchedulingFollowUp) return@ScheduleFollowUpDialog
@@ -315,7 +319,13 @@ fun PetDetailsScreen(
                                     reason = reason
                                 ) != null
                         if (success) {
-                            followUpSuccess = true
+                            // Close the dialog so it can't be submitted again.
+                            showFollowUpDialog = false
+                            android.widget.Toast.makeText(
+                                context,
+                                "Follow-up booked for ${DisplayFormat.date(date)} at ${DisplayFormat.time(time)}",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
                         } else {
                             followUpError = "Unable to confirm the follow-up. Check appointments before retrying."
                         }
@@ -359,6 +369,27 @@ fun PetDetailsScreen(
         )
     }
 
+    // Case lock: an active case claimed by another vet (head vet is never locked out).
+    val lockingCase = cases.firstOrNull {
+        it.id != null && it.isActiveMedicalCase() && it.assigned_vet_id != null && !it.canBeChangedBy(currentProfile)
+    }
+
+    /** The claimed case that blocks writing [prescription] (null = allowed). Mirrors guard_prescription_case_lock. */
+    fun prescriptionLockedBy(prescription: Prescription?): Case? {
+        val linked = prescription?.case_id?.let { id -> cases.firstOrNull { it.id == id } }
+        return if (linked != null) linked.takeIf { it.assigned_vet_id != null && !it.canBeChangedBy(currentProfile) }
+        else lockingCase
+    }
+
+    fun showLockedToast(locked: Case) {
+        val claimant = locked.assigned_vet_id?.let { caseVetNames[it] }?.let { "Dr. $it" } ?: "the vet who claimed the case"
+        android.widget.Toast.makeText(
+            context,
+            "Only $claimant or the head veterinarian can change prescriptions for this case.",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+
     PetDetailsContent(
         pet = pet,
         owner = owner,
@@ -370,7 +401,7 @@ fun PetDetailsScreen(
         onEditClick = { showEditDialog = true },
         onCreateMedicalCase = if (Roles.isStaff(clinicalRole)) { { navController.navigate(CaseRoutes.selectCaseType(petId)) } } else null,
         onFollowUpClick = {
-            followUpSuccess = false
+            followUpError = ""
             showFollowUpDialog = true
         },
         vaccinations = vaccinations,
@@ -386,14 +417,25 @@ fun PetDetailsScreen(
         prescriptionVetNames = prescriptionVetNames,
         loadingPrescriptions = loadingPrescriptions,
         prescriptionError = prescriptionError,
+        // Case lock: while an active case is claimed by another vet, only that vet
+        // or the head vet prescribes for this patient (same rule as the case screen).
+        prescriptionLockNote = lockingCase?.let { locked ->
+            val claimant = locked.assigned_vet_id?.let { caseVetNames[it] }?.let { "Dr. $it" } ?: "another veterinarian"
+            "This patient's active ${DisplayFormat.label(locked.case_type).lowercase()} case is claimed by " +
+                "$claimant. Only $claimant or the head veterinarian can prescribe for it."
+        }?.takeIf { Roles.isVetLevel(clinicalRole) },
         onPrescribe = if (Roles.isVetLevel(clinicalRole)) { { editing ->
-            editingPrescription = editing
-            prescriptionWriteError = ""
-            showPrescribeDialog = true
+            prescriptionLockedBy(editing)?.let { showLockedToast(it) } ?: run {
+                editingPrescription = editing
+                prescriptionWriteError = ""
+                showPrescribeDialog = true
+            }
         } } else null,
         onStopPrescription = if (Roles.isVetLevel(clinicalRole)) { { toStop ->
-            prescriptionWriteError = ""
-            prescriptionToStop = toStop
+            prescriptionLockedBy(toStop)?.let { showLockedToast(it) } ?: run {
+                prescriptionWriteError = ""
+                prescriptionToStop = toStop
+            }
         } } else null,
         onRecordVisit = if (Roles.isVetLevel(clinicalRole)) { {
             visitWriteError = ""
@@ -426,7 +468,8 @@ fun PetDetailsContent(
     prescriptionError: String = "",
     onPrescribe: ((Prescription?) -> Unit)? = null,
     onStopPrescription: ((Prescription) -> Unit)? = null,
-    onRecordVisit: (() -> Unit)? = null
+    onRecordVisit: (() -> Unit)? = null,
+    prescriptionLockNote: String? = null
 ) {
     Scaffold(
         topBar = {
@@ -496,7 +539,8 @@ fun PetDetailsContent(
                         onPrescribe = onPrescribe,
                         onStopPrescription = onStopPrescription,
                         onRecordVisit = onRecordVisit,
-                        onFollowUpClick = onFollowUpClick
+                        onFollowUpClick = onFollowUpClick,
+                        prescriptionLockNote = prescriptionLockNote
                     )
                 }
             }
@@ -523,7 +567,8 @@ private fun PetDetailsBody(
     onPrescribe: ((Prescription?) -> Unit)?,
     onStopPrescription: ((Prescription) -> Unit)?,
     onRecordVisit: (() -> Unit)?,
-    onFollowUpClick: (() -> Unit)? = null
+    onFollowUpClick: (() -> Unit)? = null,
+    prescriptionLockNote: String? = null
 ) {
     // Cases with a medicine being given today (shown as "Ongoing prescription").
     val prescriptionCases = remember(prescriptions) {
@@ -645,7 +690,13 @@ private fun PetDetailsBody(
         HorizontalDivider()
 
         DetailSection(title = "Prescriptions") {
-            onPrescribe?.let { prescribe ->
+            if (prescriptionLockNote != null) {
+                Text(
+                    prescriptionLockNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else onPrescribe?.let { prescribe ->
                 Button(onClick = { prescribe(null) }, modifier = Modifier.fillMaxWidth()) { Text("Prescribe Medicine") }
             }
             if (loadingPrescriptions || prescriptionError.isNotEmpty()) {

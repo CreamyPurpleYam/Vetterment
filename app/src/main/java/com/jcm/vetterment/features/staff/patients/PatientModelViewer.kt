@@ -453,6 +453,7 @@ internal fun PatientModelScene(
                     if (caseId != null) {
                         HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         Text("Marked spots (${pins.size})", style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = if (fullScreen) 16.dp else 0.dp))
                         if (pinsError.isNotEmpty()) {
                             Text(pinsError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,

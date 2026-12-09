@@ -13,6 +13,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,6 +44,10 @@ import com.jcm.vetterment.navigation.CaseRoutes
 import com.jcm.vetterment.supabase.CaseVisualizationData
 import com.jcm.vetterment.supabase.GetCaseData
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
+import com.jcm.vetterment.supabase.canBeChangedBy
+import com.jcm.vetterment.supabase.isActiveMedicalCase
+import com.jcm.vetterment.supabase.GetAppointmentData
+import com.jcm.vetterment.features.data_models.Appointment
 import com.jcm.vetterment.supabase.GetPrescriptionData
 import com.jcm.vetterment.supabase.GetPetData
 import com.jcm.vetterment.supabase.GetProfileData
@@ -48,6 +57,14 @@ import com.jcm.vetterment.features.data_models.hasVisitDetails
 import com.jcm.vetterment.features.staff.patients.RecordVisitDialog
 import com.jcm.vetterment.features.staff.patients.VISIT_SAVE_ERROR
 import com.jcm.vetterment.features.staff.patients.saveVisit
+import com.jcm.vetterment.features.data_models.FollowUpRequest
+import com.jcm.vetterment.features.components.CaseFollowUpLinks
+import com.jcm.vetterment.features.components.FollowUpRequestsSection
+import com.jcm.vetterment.features.components.LinkPreviousCaseDialog
+import com.jcm.vetterment.features.components.RequestFollowUpDialog
+import com.jcm.vetterment.features.components.SurgeryEstimateDialog
+import com.jcm.vetterment.features.components.SurgeryEstimateSection
+import com.jcm.vetterment.supabase.FollowUpData
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -84,7 +101,23 @@ fun CaseDetailsScreen(
     var showVisitDialog by remember { mutableStateOf(false) }
     var isSavingVisit by remember { mutableStateOf(false) }
     var visitWriteError by remember { mutableStateOf("") }
-    val writePending = isAdvancing || isClaiming || isDiscontinuing || isEditingCase || isRecordingPickup || isSavingVisit
+    var linkedAppointment by remember { mutableStateOf<Appointment?>(null) }
+    var showReassignDialog by remember { mutableStateOf(false) }
+    var reassignVets by remember { mutableStateOf<List<Profile>?>(null) }
+    var isReassigning by remember { mutableStateOf(false) }
+    var reassignError by remember { mutableStateOf("") }
+    // Follow-up links, surgery estimate and follow-up visit requests
+    var previousCase by remember { mutableStateOf<Case?>(null) }
+    var followUpCases by remember { mutableStateOf<List<Case>>(emptyList()) }
+    var followUpRequests by remember { mutableStateOf<List<FollowUpRequest>>(emptyList()) }
+    var linkCandidates by remember { mutableStateOf<List<Case>?>(null) }
+    var showLinkDialog by remember { mutableStateOf(false) }
+    var showSurgeryDialog by remember { mutableStateOf(false) }
+    var showRequestDialog by remember { mutableStateOf(false) }
+    var followUpSaving by remember { mutableStateOf(false) }
+    var followUpError by remember { mutableStateOf("") }
+    val writePending = isAdvancing || isClaiming || isDiscontinuing || isEditingCase || isRecordingPickup ||
+        isSavingVisit || isReassigning
     BackHandler(enabled = writePending) {}
 
     // Initial load — keyed on caseId, not a boolean flag
@@ -107,6 +140,11 @@ fun CaseDetailsScreen(
             }
             prescriptions = GetPrescriptionData.getPrescriptionsForCase(caseId)
             prescriptionVetNames = loadVetNames(prescriptions.mapNotNull { it.prescribed_by })
+            // Triage vitals from check-in prefill the vet's Record Visit.
+            linkedAppointment = fetchedCase.appointment_id?.let { GetAppointmentData.getAppointmentById(it) }
+            previousCase = fetchedCase.previous_case_id?.let { GetCaseData.getCaseById(it) }
+            followUpCases = FollowUpData.followUpsOf(caseId)
+            followUpRequests = FollowUpData.requestsForCase(caseId)
         } catch (e: Exception) {
             e.printStackTrace()
             errorMessage = "Unable to load case details."
@@ -178,6 +216,22 @@ fun CaseDetailsScreen(
         onAdvanceClick = { if (!writePending) { advanceError = ""; showAdvanceDialog = true } },
         onClaimClick = { if (!writePending) isClaiming = true },
         onEditClick = { if (!writePending) { editError = ""; showEditDialog = true } },
+        // Head vet: move a claimed, open case to another active vet.
+        onReassignClick = if (currentProfile?.role == Roles.HEAD_VET && currentProfile?.deactivated_at == null &&
+            case?.assigned_vet_id != null && case?.isActiveMedicalCase() == true) {
+            {
+                if (!writePending) {
+                    reassignError = ""
+                    showReassignDialog = true
+                    coroutineScope.launch {
+                        reassignVets = null
+                        reassignVets = GetProfileData.getAllStaff()
+                            .filter { it.role in Roles.VET_LEVEL_ROLES && it.deactivated_at == null }
+                            .sortedBy { it.full_name.lowercase() }
+                    }
+                }
+            }
+        } else null,
         onRecordPickup = {
             if (writePending || isRecordingPickup) return@CaseDetailsContent
             isRecordingPickup = true
@@ -200,17 +254,162 @@ fun CaseDetailsScreen(
             if (!writePending) { editingPrescription = editing; prescriptionWriteError = ""; showPrescribeDialog = true }
         },
         onStopPrescriptionClick = { if (!writePending) { prescriptionWriteError = ""; prescriptionToStop = it } },
-        // Vitals and findings — vet and head vet only, any case type.
-        onRecordVisitClick = if (Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null) {
+        // Vitals and findings — vet and head vet only, any case type; a claimed
+        // case only by its claiming vet or the head vet.
+        onRecordVisitClick = if (case?.canBeChangedBy(currentProfile) == true) {
             { if (!writePending) { visitWriteError = ""; showVisitDialog = true } }
         } else null,
+        previousCase = previousCase,
+        followUpCases = followUpCases,
+        followUpRequests = followUpRequests,
+        onOpenCase = { other -> other.id?.let { navController.navigate(CaseRoutes.caseDetails(it)) } },
+        // Linking and the surgery estimate follow the case lock; requests: any active vet or head vet.
+        onLinkClick = if (case?.canBeChangedBy(currentProfile) == true) {
+            {
+                if (!writePending) {
+                    followUpError = ""
+                    showLinkDialog = true
+                    coroutineScope.launch {
+                        linkCandidates = null
+                        linkCandidates = try {
+                            case?.let { FollowUpData.linkCandidates(it) }.orEmpty()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            followUpError = "Couldn't load this pet's cases."
+                            emptyList()
+                        }
+                    }
+                }
+            }
+        } else null,
+        onSurgeryEditClick = if (case?.canBeChangedBy(currentProfile) == true && case?.assigned_vet_id != null &&
+            case?.current_status !in listOf("COMPLETED", "DISCHARGED")) {
+            { if (!writePending) { followUpError = ""; showSurgeryDialog = true } }
+        } else null,
+        // Recovery check: once the pet has gone home (discharged) or the visit is complete.
+        onRequestFollowUpClick = if (Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null &&
+            case?.current_status in listOf("DISCHARGED", "COMPLETED")) {
+            { if (!writePending) { followUpError = ""; showRequestDialog = true } }
+        } else null,
+        onCancelFollowUp = if (Roles.isVetLevel(currentProfile?.role) && currentProfile?.deactivated_at == null) {
+            { request ->
+                if (!followUpSaving) {
+                    followUpSaving = true
+                    coroutineScope.launch {
+                        try {
+                            val cancelled = request.id?.let { FollowUpData.cancel(it) }
+                            if (cancelled != null) followUpRequests = followUpRequests.map { if (it.id == cancelled.id) cancelled else it }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            errorMessage = e.message ?: "Unable to withdraw the request."
+                        } finally {
+                            followUpSaving = false
+                        }
+                    }
+                }
+            }
+        } else null,
     )
+
+    val followUpCase = case
+    if (showLinkDialog && followUpCase != null) {
+        LinkPreviousCaseDialog(
+            candidates = linkCandidates,
+            currentId = followUpCase.previous_case_id,
+            isSaving = followUpSaving,
+            error = followUpError,
+            onDismiss = { if (!followUpSaving) showLinkDialog = false },
+            onPick = { picked ->
+                if (followUpSaving) return@LinkPreviousCaseDialog
+                followUpSaving = true
+                followUpError = ""
+                coroutineScope.launch {
+                    try {
+                        case = FollowUpData.setPreviousCase(caseId, picked)
+                        previousCase = picked
+                        showLinkDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        followUpError = e.message ?: "Unable to confirm the link."
+                    } finally {
+                        followUpSaving = false
+                    }
+                }
+            }
+        )
+    }
+    if (showSurgeryDialog && followUpCase != null) {
+        SurgeryEstimateDialog(
+            currentType = followUpCase.surgery_type,
+            currentMinutes = followUpCase.surgery_minutes,
+            isSaving = followUpSaving,
+            error = followUpError,
+            onDismiss = { if (!followUpSaving) showSurgeryDialog = false },
+            onSave = { type, minutes ->
+                if (followUpSaving) return@SurgeryEstimateDialog
+                followUpSaving = true
+                followUpError = ""
+                coroutineScope.launch {
+                    try {
+                        case = FollowUpData.setSurgeryEstimate(caseId, type, minutes)
+                        showSurgeryDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        followUpError = e.message ?: "Unable to confirm the surgery estimate."
+                    } finally {
+                        followUpSaving = false
+                    }
+                }
+            }
+        )
+    }
+    if (showRequestDialog && followUpCase != null) {
+        RequestFollowUpDialog(
+            petName = pet?.name ?: "the pet",
+            isSaving = followUpSaving,
+            error = followUpError,
+            onDismiss = { if (!followUpSaving) showRequestDialog = false },
+            onSave = { dueDate, message ->
+                if (followUpSaving) return@RequestFollowUpDialog
+                followUpSaving = true
+                followUpError = ""
+                coroutineScope.launch {
+                    try {
+                        val sent = FollowUpData.requestFollowUp(caseId, dueDate, message)
+                        followUpRequests = listOf(sent) + followUpRequests
+                        showRequestDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        followUpError = e.message ?: "Unable to confirm the request."
+                    } finally {
+                        followUpSaving = false
+                    }
+                }
+            }
+        )
+    }
 
     val visitCase = case
     if (showVisitDialog && visitCase != null) {
         RecordVisitDialog(
             petName = pet?.name ?: "this patient",
-            existing = visitCase.toVisitDetails(com.jcm.vetterment.supabase.clinicDate()),
+            existing = visitCase.toVisitDetails(com.jcm.vetterment.supabase.clinicDate()).let { recorded ->
+                // Nothing recorded on the case yet: start from the check-in vitals.
+                val triage = linkedAppointment?.triageVisitDetails(recorded.visitDate)
+                if (visitCase.hasVisitDetails() || triage == null) recorded
+                else recorded.copy(
+                    weightKg = triage.weightKg,
+                    temperatureC = triage.temperatureC,
+                    heartRateBpm = triage.heartRateBpm,
+                    respiratoryRate = triage.respiratoryRate,
+                    chiefComplaint = triage.chiefComplaint
+                )
+            },
             showDate = !CaseStages.hasTimeline(visitCase.case_type),
             isSaving = isSavingVisit,
             writeError = visitWriteError,
@@ -229,6 +428,37 @@ fun CaseDetailsScreen(
                         visitWriteError = e.message ?: VISIT_SAVE_ERROR
                     } finally {
                         isSavingVisit = false
+                    }
+                }
+            }
+        )
+    }
+
+    val reassignCase = case
+    if (showReassignDialog && reassignCase != null) {
+        ReassignCaseDialog(
+            currentVet = assignedVet,
+            vets = reassignVets?.filter { it.id != reassignCase.assigned_vet_id },
+            isSaving = isReassigning,
+            error = reassignError,
+            onDismiss = { if (!isReassigning) showReassignDialog = false },
+            onConfirm = { vet ->
+                val vetId = vet.id ?: return@ReassignCaseDialog
+                if (isReassigning) return@ReassignCaseDialog
+                isReassigning = true
+                reassignError = ""
+                coroutineScope.launch {
+                    try {
+                        case = GetCaseData.reassignCase(caseId, vetId)
+                        assignedVet = vet
+                        progress = GetCaseData.getProgressForCase(caseId)
+                        showReassignDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        reassignError = e.message ?: "Unable to confirm the reassignment."
+                    } finally {
+                        isReassigning = false
                     }
                 }
             }
@@ -387,11 +617,22 @@ fun CaseDetailsContent(
     onPrescribeClick: (Prescription?) -> Unit,
     onStopPrescriptionClick: (Prescription) -> Unit,
     onRecordVisitClick: (() -> Unit)? = null,
+    onReassignClick: (() -> Unit)? = null,
+    previousCase: Case? = null,
+    followUpCases: List<Case> = emptyList(),
+    followUpRequests: List<FollowUpRequest> = emptyList(),
+    onOpenCase: (Case) -> Unit = {},
+    onLinkClick: (() -> Unit)? = null,
+    onSurgeryEditClick: (() -> Unit)? = null,
+    onRequestFollowUpClick: (() -> Unit)? = null,
+    onCancelFollowUp: ((FollowUpRequest) -> Unit)? = null,
 ) {
     val isCompleted = case?.current_status in listOf("COMPLETED", "DISCHARGED")
     val isClaimed = case?.assigned_vet_id != null
-    val isVet = Roles.isVetLevel(currentProfile?.role)
-    val canEdit = isClaimed && !isCompleted && isVet
+    // Case lock: only the claiming vet or the head vet changes a claimed case.
+    val canEdit = isClaimed && !isCompleted && case?.canBeChangedBy(currentProfile) == true
+    // Pickup: any active staff member, including clinical staff.
+    val canRecordPickup = Roles.isStaff(currentProfile?.role) && currentProfile?.deactivated_at == null
     var confirmPickup by remember { mutableStateOf(false) }
     if (confirmPickup) {
         AlertDialog(
@@ -433,7 +674,7 @@ fun CaseDetailsContent(
                     }
                 },
                 actions = {
-                    if (isVet && isClaimed && case?.current_status == "DISCHARGED" && case.actual_discharge_date.isNullOrBlank()) {
+                    if (canRecordPickup && isClaimed && case?.current_status == "DISCHARGED" && case.actual_discharge_date.isNullOrBlank()) {
                         TextButton(onClick = { confirmPickup = true }, enabled = !writePending) { Text("Record pickup") }
                     }
                     if (canEdit && !writePending) {
@@ -482,6 +723,15 @@ fun CaseDetailsContent(
                         onPrescribeClick = onPrescribeClick,
                         onStopPrescriptionClick = onStopPrescriptionClick,
                         onRecordVisitClick = onRecordVisitClick,
+                        onReassignClick = onReassignClick,
+                        previousCase = previousCase,
+                        followUpCases = followUpCases,
+                        followUpRequests = followUpRequests,
+                        onOpenCase = onOpenCase,
+                        onLinkClick = onLinkClick,
+                        onSurgeryEditClick = onSurgeryEditClick,
+                        onRequestFollowUpClick = onRequestFollowUpClick,
+                        onCancelFollowUp = onCancelFollowUp,
                     )
                 }
             }
@@ -507,12 +757,23 @@ private fun CaseDetailsBody(
     onPrescribeClick: (Prescription?) -> Unit,
     onStopPrescriptionClick: (Prescription) -> Unit,
     onRecordVisitClick: (() -> Unit)? = null,
+    onReassignClick: (() -> Unit)? = null,
+    previousCase: Case? = null,
+    followUpCases: List<Case> = emptyList(),
+    followUpRequests: List<FollowUpRequest> = emptyList(),
+    onOpenCase: (Case) -> Unit = {},
+    onLinkClick: (() -> Unit)? = null,
+    onSurgeryEditClick: (() -> Unit)? = null,
+    onRequestFollowUpClick: (() -> Unit)? = null,
+    onCancelFollowUp: ((FollowUpRequest) -> Unit)? = null,
 ) {
     val stages = CaseStages.stagesFor(case.case_type)
     val currentIndex = stages.indexOf(case.current_status)
     val isCompleted = case.current_status in listOf("COMPLETED", "DISCHARGED")
     val isClaimed = case.assigned_vet_id != null
-    val canManagePrescriptions = isClaimed && Roles.isVetLevel(currentProfile?.role)
+    // Case lock: the claiming vet or the head vet; everyone else reads only.
+    val canChange = case.canBeChangedBy(currentProfile)
+    val canManagePrescriptions = isClaimed && canChange
     val canClaim =
         Roles.isVetLevel(currentProfile?.role) &&
                 case.assigned_vet_id == null &&
@@ -568,6 +829,14 @@ private fun CaseDetailsBody(
             }
         }
 
+        // ── Follow-up links (tappable earlier case / later follow-up visits) ──
+        CaseFollowUpLinks(
+            previous = previousCase,
+            followUps = followUpCases,
+            onOpenCase = onOpenCase,
+            onLinkClick = onLinkClick
+        )
+
         // ── Claim button ──────────────────────────────────────────────────
         if (canClaim) {
             Button(
@@ -589,7 +858,26 @@ private fun CaseDetailsBody(
             }
         }
 
-        // ── Timeline (Confinement and Surgery only) ───────────────────────
+        // ── Case lock notice and head-vet reassign ────────────────────────
+        if (isClaimed && !canChange && Roles.isStaff(currentProfile?.role)) {
+            val claimant = assignedVet?.full_name?.let { "Dr. $it" } ?: "another veterinarian"
+            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Claimed by $claimant. Only $claimant or the head veterinarian can change " +
+                        "this case, prescribe for it or advance it.",
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        onReassignClick?.let { action ->
+            OutlinedButton(onClick = action, modifier = Modifier.fillMaxWidth()) {
+                Text("Reassign to another vet")
+            }
+        }
+
+        // ── Timeline (Confinement, Surgery and Emergency) ─────────────────
         HorizontalDivider()
         if (CaseStages.hasTimeline(case.case_type)) {
             Text(
@@ -599,6 +887,7 @@ private fun CaseDetailsBody(
             )
             CaseTimeline(stages = stages, currentIndex = currentIndex)
         }
+        SurgeryEstimateSection(case, progress, onSurgeryEditClick)
 
         // ── Advance / status actions ──────────────────────────────────────
         if (!isCompleted) {
@@ -608,16 +897,16 @@ private fun CaseDetailsBody(
                         text = if (CaseStages.hasTimeline(case.case_type))
                             "A veterinarian must claim this case before its treatment progress can advance."
                         else
-                            "This record has no treatment timeline. Only Confinement and Surgery cases use treatment progress.",
+                            "This record has no treatment timeline. Only Confinement, Surgery and Emergency cases use treatment progress.",
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
-                val isVet = Roles.isVetLevel(currentProfile?.role)
-                // Stage advancing is only for Confinement and Surgery
-                val nextStatus = if (isVet && CaseStages.hasTimeline(case.case_type) && currentIndex < stages.lastIndex)
+                // Stage advancing is only for Confinement, Surgery and Emergency,
+                // by the claiming vet or the head vet.
+                val nextStatus = if (canChange && CaseStages.hasTimeline(case.case_type) && currentIndex < stages.lastIndex)
                     CaseStages.displayName(stages[currentIndex + 1]) else null
                 if (nextStatus != null) {
                     Button(
@@ -637,6 +926,8 @@ private fun CaseDetailsBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            // Printable copy of the finished visit (vet's write-up done).
+            com.jcm.vetterment.features.components.PrintVisitRecordButton(case, pet, Modifier.fillMaxWidth())
         }
 
         // ── 3D patient model (Confinement and Surgery only) ───────────────
@@ -743,7 +1034,18 @@ private fun CaseDetailsBody(
             onStopClick = if (canManagePrescriptions) onStopPrescriptionClick else null
         )
 
-        // ── Progress history (Confinement and Surgery only) ───────────────
+        // ── Follow-up visit request (in-app notice to the owner) ──────────
+        if (onRequestFollowUpClick != null || followUpRequests.any { it.isOpen }) {
+            HorizontalDivider()
+            Text(
+                text = "Follow-up Visit",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            FollowUpRequestsSection(followUpRequests, onRequestFollowUpClick, onCancelFollowUp)
+        }
+
+        // ── Progress history (timeline cases only) ────────────────────────
         if (CaseStages.hasTimeline(case.case_type) && progress.isNotEmpty()) {
             HorizontalDivider()
             Text(
@@ -751,7 +1053,9 @@ private fun CaseDetailsBody(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
             )
-            progress.forEach { entry -> ProgressEntry(entry = entry) }
+            Column {
+                progress.forEachIndexed { index, entry -> ProgressEntry(entry = entry, isLast = index == progress.lastIndex) }
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -762,81 +1066,78 @@ private fun CaseDetailsBody(
 
 @Composable
 fun CaseTimeline(stages: List<String>, currentIndex: Int) {
-    // Horizontal scroll handles long stage lists (CONFINEMENT, GROOMING = 8 stages)
-    val nodeSize = 24.dp
-    val activeNodeSize = 32.dp
-    val minItemWidth = 56.dp
+    // Each stage is one column: its dot sits on the connecting line and its
+    // label is centred right under the dot, so labels always line up.
+    // Three-stage timelines fill the width; longer legacy lists scroll.
+    val nodeSize = 22.dp
+    val activeNodeSize = 30.dp
+    val fits = stages.size <= 4
+    val done = MaterialTheme.colorScheme.primary
+    val todo = MaterialTheme.colorScheme.outlineVariant
 
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            stages.forEachIndexed { index, _ ->
-                val isCompleted = index < currentIndex
-                val isCurrent = index == currentIndex
-
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (fits) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        stages.forEachIndexed { index, stage ->
+            val isCompleted = index < currentIndex
+            val isCurrent = index == currentIndex
+            Column(
+                modifier = if (fits) Modifier.weight(1f) else Modifier.width(96.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = minItemWidth)
-                        .wrapContentWidth()
+                    modifier = Modifier.fillMaxWidth().height(activeNodeSize),
+                    contentAlignment = Alignment.Center
                 ) {
+                    // Line into this stage (left half) and out of it (right half).
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            thickness = 2.dp,
+                            color = if (index == 0) Color.Transparent else if (index <= currentIndex) done else todo
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.weight(1f),
+                            thickness = 2.dp,
+                            color = if (index == stages.lastIndex) Color.Transparent else if (isCompleted) done else todo
+                        )
+                    }
                     Surface(
-                        shape = MaterialTheme.shapes.extraLarge,
+                        shape = CircleShape,
                         color = when {
-                            isCompleted -> MaterialTheme.colorScheme.primary
-                            isCurrent   -> MaterialTheme.colorScheme.primaryContainer
-                            else        -> MaterialTheme.colorScheme.surfaceVariant
+                            isCompleted -> done
+                            isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
                         },
+                        border = if (!isCompleted && !isCurrent) BorderStroke(2.dp, todo) else null,
                         modifier = Modifier.size(if (isCurrent) activeNodeSize else nodeSize)
-                    ) {}
-                    if (isCurrent) {
-                        Surface(
-                            shape = MaterialTheme.shapes.extraLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        ) {}
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isCompleted) {
+                                Icon(Icons.Default.Check, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                            } else if (isCurrent) {
+                                Surface(shape = CircleShape, color = done, modifier = Modifier.size(12.dp)) {}
+                            }
+                        }
                     }
                 }
-
-                if (index < stages.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.width(24.dp),
-                        color = if (isCompleted)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.surfaceVariant,
-                        thickness = 2.dp
-                    )
-                }
-            }
-        }
-
-        // Labels — same scroll state would be ideal but approximating with same width
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            stages.forEachIndexed { index, stage ->
-                val isCompleted = index < currentIndex
-                val isCurrent = index == currentIndex
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = CaseStages.displayName(stage),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = if (isCurrent) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else null,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = minItemWidth)
-                        .wrapContentWidth()
-                        .padding(horizontal = 2.dp),
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     color = when {
                         isCompleted -> MaterialTheme.colorScheme.primary
-                        isCurrent   -> MaterialTheme.colorScheme.onSurface
-                        else        -> MaterialTheme.colorScheme.onSurfaceVariant
+                        isCurrent -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
             }
@@ -955,6 +1256,85 @@ private fun EditField(
     )
 }
 
+// ─── Reassign case dialog (head vet) ──────────────────────────────────────────
+
+@Composable
+private fun ReassignCaseDialog(
+    currentVet: Profile?,
+    vets: List<Profile>?,
+    isSaving: Boolean,
+    error: String,
+    onDismiss: () -> Unit,
+    onConfirm: (Profile) -> Unit
+) {
+    var selected by remember { mutableStateOf<Profile?>(null) }
+    var confirming by remember { mutableStateOf(false) }
+    val chosen = selected
+
+    if (confirming && chosen != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isSaving) confirming = false },
+            properties = submissionDialogProperties(isSaving),
+            title = { Text("Reassign case?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "Move this case from ${currentVet?.full_name?.let { "Dr. $it" } ?: "its current vet"} " +
+                            "to Dr. ${chosen.full_name}? Only Dr. ${chosen.full_name} and the head veterinarian " +
+                            "will be able to change it. The change is logged in the case timeline."
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onConfirm(chosen) }, enabled = !isSaving) {
+                    if (isSaving) SubmissionProgress("Saving...") else Text("Reassign")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }, enabled = !isSaving) { Text("Back") }
+            }
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reassign to another vet") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                when {
+                    vets == null -> com.jcm.vetterment.features.components.ListStatus(true, "", false, "")
+                    vets.isEmpty() -> Text("No other active veterinarians.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> vets.forEach { vet ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = selected?.id == vet.id, onClick = { selected = vet })
+                            Column {
+                                Text("Dr. ${vet.full_name}", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    Roles.displayName(vet.role),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { confirming = true }, enabled = chosen != null) { Text("Next") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
 // ─── Advance status dialog ────────────────────────────────────────────────────
 
 @Composable
@@ -1027,29 +1407,38 @@ private fun CaseDetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun ProgressEntry(entry: CaseProgress) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-    ) {
-        Text(
-            text = CaseStages.displayName(entry.status),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        entry.notes?.takeIf { it.isNotBlank() }?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+private fun ProgressEntry(entry: CaseProgress, isLast: Boolean = false) {
+    // Vertical timeline row: dot and line on the left, text aligned to the dot.
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        Column(Modifier.width(20.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(5.dp))
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(10.dp)) {}
+            if (!isLast) {
+                VerticalDivider(Modifier.weight(1f).padding(top = 2.dp), thickness = 2.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant)
+            }
         }
-        entry.recorded_at?.let {
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).padding(bottom = if (isLast) 0.dp else 12.dp)) {
             Text(
-                text = DisplayFormat.dateTime(it),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = CaseStages.displayName(entry.status),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
             )
+            entry.recorded_at?.let {
+                Text(
+                    text = DisplayFormat.dateTime(it),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            entry.notes?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

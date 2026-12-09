@@ -7,6 +7,9 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
+import com.jcm.vetterment.features.data_models.VisitDetails
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.time.LocalDate
 
 internal fun earliestBookingDate(): LocalDate = LocalDate.parse(clinicDate()).plusDays(1)
@@ -16,6 +19,9 @@ internal fun validateBookingDate(date: String): String? {
         ?: return "Choose a valid visit date."
     return if (visitDate < earliestBookingDate()) "Choose tomorrow or a later date." else null
 }
+
+/** A reschedule/cancel failure with a message ready to show. */
+class AppointmentActionException(val code: String, message: String) : Exception(message)
 
 /** Thrown when the database rejects a booking because the date already has 10 appointments. */
 class DailyLimitReachedException : Exception(DAILY_LIMIT_FULL_MESSAGE)
@@ -113,6 +119,79 @@ object GetAppointmentData {
             if (e is kotlinx.coroutines.CancellationException) throw e
             e.printStackTrace()
             null
+        }
+    }
+
+    // ─── Missed visits: expiry, reschedule, cancel ────────────────────────────
+
+    /**
+     * Moves bookings not seen by 4:45 PM on their date to EXPIRED and cancels
+     * expired ones past their 7-day reschedule window (database function
+     * expire_overdue_appointments). Safe to call often; errors are ignored so
+     * lists still load if the function isn't installed yet.
+     */
+    suspend fun expireOverdue() {
+        try {
+            SupabaseClient.client.postgrest.rpc("expire_overdue_appointments")
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("GetAppointmentData", "expire_overdue_appointments failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Moves an EXPIRED booking to [newDate] (yyyy-MM-dd). It goes back to
+     * PENDING for staff to approve; the PayPal payment carries over.
+     * Throws [AppointmentActionException] with a message to show.
+     */
+    suspend fun rescheduleAppointment(appointmentId: String, newDate: String): Appointment {
+        validateBookingDate(newDate)?.let { throw AppointmentActionException("INVALID_DATE", it) }
+        return try {
+            SupabaseClient.client.postgrest.rpc(
+                "reschedule_appointment",
+                mapOf("p_appointment_id" to appointmentId, "p_new_date" to newDate.trim())
+            ).decodeAs<Appointment>()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.printStackTrace()
+            throw appointmentActionError(e)
+        }
+    }
+
+    /**
+     * Cancels an EXPIRED booking. A booking paid through PayPal becomes
+     * REFUND_REQUESTED for staff to send back.
+     */
+    suspend fun cancelExpiredAppointment(appointmentId: String): Appointment {
+        return try {
+            SupabaseClient.client.postgrest.rpc(
+                "cancel_expired_appointment",
+                mapOf("p_appointment_id" to appointmentId)
+            ).decodeAs<Appointment>()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.printStackTrace()
+            throw appointmentActionError(e)
+        }
+    }
+
+    private fun appointmentActionError(e: Throwable): AppointmentActionException {
+        val text = e.message.orEmpty()
+        return when {
+            isDailyLimitError(e) -> AppointmentActionException("DAILY_LIMIT_REACHED", DAILY_LIMIT_FULL_MESSAGE)
+            "EXPIRED_DEADLINE_PASSED" in text -> AppointmentActionException(
+                "EXPIRED_DEADLINE_PASSED", "The 7-day window to reschedule has ended. This booking was cancelled."
+            )
+            "NOT_EXPIRED" in text -> AppointmentActionException(
+                "NOT_EXPIRED", "This booking has already changed. Pull to refresh and check it again."
+            )
+            "NOT_ALLOWED" in text -> AppointmentActionException("NOT_ALLOWED", "You can't change this booking.")
+            "INVALID_DATE" in text -> AppointmentActionException("INVALID_DATE", "Choose tomorrow or a later date.")
+            "NOT_FOUND" in text -> AppointmentActionException("NOT_FOUND", "Booking not found.")
+            "Could not find the function" in text || "PGRST202" in text -> AppointmentActionException(
+                "NOT_INSTALLED", "Rescheduling isn't set up on the server yet."
+            )
+            else -> AppointmentActionException("SERVER_ERROR", "Couldn't update the booking. Check your connection and try again.")
         }
     }
 
@@ -348,6 +427,43 @@ object GetAppointmentData {
         } catch (e: Exception) {
             e.printStackTrace()
             false
+        }
+    }
+
+    // ─── Triage vitals ────────────────────────────────────────────────────────
+
+    /**
+     * Saves triage vitals on a CHECKED_IN appointment (clinical staff, vet or
+     * head vet; database function save_triage_vitals). Vitals and chief
+     * complaint only — findings, diagnosis and plan stay with the vet.
+     * Throws [AppointmentActionException] with a message to show.
+     */
+    suspend fun saveTriageVitals(appointmentId: String, details: VisitDetails): Appointment {
+        return try {
+            SupabaseClient.client.postgrest.rpc(
+                "save_triage_vitals",
+                buildJsonObject {
+                    put("p_appointment_id", appointmentId)
+                    put("p_weight_kg", details.weightKg)
+                    put("p_temperature_c", details.temperatureC)
+                    put("p_heart_rate_bpm", details.heartRateBpm)
+                    put("p_respiratory_rate", details.respiratoryRate)
+                    put("p_chief_complaint", details.chiefComplaint)
+                }
+            ).decodeAs<Appointment>()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            e.printStackTrace()
+            val text = e.message.orEmpty()
+            throw when {
+                "NOT_CHECKED_IN" in text -> AppointmentActionException("NOT_CHECKED_IN", "Vitals can only be recorded for a checked-in pet.")
+                "NOT_ALLOWED" in text -> AppointmentActionException("NOT_ALLOWED", "Only active clinic staff can record vitals.")
+                "EMPTY" in text -> AppointmentActionException("EMPTY", "Fill in at least one vital sign or the chief complaint.")
+                "Could not find the function" in text || "PGRST202" in text -> AppointmentActionException(
+                    "NOT_INSTALLED", "Recording vitals isn't set up on the server yet. Run the triage SQL first."
+                )
+                else -> AppointmentActionException("SERVER_ERROR", "Unable to confirm the vitals were saved. Check the appointment before retrying.")
+            }
         }
     }
 

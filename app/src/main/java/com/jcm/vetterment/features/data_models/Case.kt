@@ -32,5 +32,8 @@ data class Case(
     val heart_rate_bpm: Int? = null,
     val respiratory_rate: Int? = null,
     val chief_complaint: String? = null,
-    val exam_findings: String? = null
+    val exam_findings: String? = null,
+    // Surgery procedure and estimated minutes (20261209010000). Null until that SQL runs.
+    val surgery_type: String? = null,
+    val surgery_minutes: Int? = null
 )

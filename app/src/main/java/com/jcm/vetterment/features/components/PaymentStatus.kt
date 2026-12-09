@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.jcm.vetterment.features.data_models.Appointment
-import com.jcm.vetterment.supabase.BOOKING_FEE_LABEL
 import com.jcm.vetterment.supabase.PaymentException
 import com.jcm.vetterment.supabase.PaymentRepository
 import kotlinx.coroutines.delay
@@ -86,7 +85,11 @@ fun rememberHoldRemaining(appointment: Appointment): Long {
 
 /** Payment label for an appointment as shown to owners and staff. */
 fun paymentLabel(appointment: Appointment, remainingMillis: Long): String = when {
-    appointment.payment_status == Appointment.PAYMENT_PAID -> "Paid $BOOKING_FEE_LABEL via PayPal"
+    appointment.payment_status == Appointment.PAYMENT_PAID -> "Paid via PayPal"
+    appointment.isRefundRequested ->
+        "Refund pending, ₱${com.jcm.vetterment.supabase.GetAppointmentData.doctorFee(appointment.appointment_type)}"
+    appointment.isRefunded ->
+        "Refunded to PayPal, ₱${com.jcm.vetterment.supabase.GetAppointmentData.doctorFee(appointment.appointment_type)}"
     appointment.isAwaitingPayment && remainingMillis > 0 ->
         "Awaiting payment, ${formatHoldRemaining(remainingMillis)} left"
     appointment.payment_status == Appointment.PAYMENT_UNPAID -> "Payment window expired"
@@ -102,14 +105,20 @@ fun PaymentStatusChip(appointment: Appointment, modifier: Modifier = Modifier) {
     val paid = appointment.payment_status == Appointment.PAYMENT_PAID
     val awaiting = appointment.isAwaitingPayment && remaining > 0
     val expired = appointment.payment_status == Appointment.PAYMENT_UNPAID && !awaiting
+    val refundPending = appointment.isRefundRequested
+    val refunded = appointment.isRefunded
 
     val container = when {
+        refundPending -> MaterialTheme.colorScheme.tertiaryContainer
+        refunded -> MaterialTheme.colorScheme.secondaryContainer
         paid -> MaterialTheme.colorScheme.primaryContainer
         awaiting -> MaterialTheme.colorScheme.tertiaryContainer
         expired -> MaterialTheme.colorScheme.errorContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val content = when {
+        refundPending -> MaterialTheme.colorScheme.onTertiaryContainer
+        refunded -> MaterialTheme.colorScheme.onSecondaryContainer
         paid -> MaterialTheme.colorScheme.onPrimaryContainer
         awaiting -> MaterialTheme.colorScheme.onTertiaryContainer
         expired -> MaterialTheme.colorScheme.onErrorContainer

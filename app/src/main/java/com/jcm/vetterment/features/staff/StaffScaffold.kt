@@ -47,7 +47,8 @@ fun StaffScaffold(
             add(StaffNavItem("Appointments", StaffRoutes.Appointments, Icons.Default.CalendarMonth))
             add(StaffNavItem("Patients", StaffRoutes.Patients, Icons.Default.MedicalServices))
             add(StaffNavItem("Cases", CaseRoutes.Cases, Icons.AutoMirrored.Filled.Assignment))
-            if (head) add(StaffNavItem("Employees", HeadVetRoutes.StaffList, Icons.Default.Group))
+            // Head vet: same four tabs as vets. Clinic management (employees,
+            // schedules, monthly report) lives on Home and in the profile menu.
         }
     }
     val selectedRoute = when (route) {
@@ -67,6 +68,8 @@ fun StaffScaffold(
                     Text(tabs.firstOrNull { it.route == selectedRoute }?.label ?: when (route) {
                         StaffRoutes.Profile, AdminRoutes.Profile, HeadVetRoutes.Profile -> "Profile settings"
                         HeadVetRoutes.Schedules -> "Vet schedules"
+                        HeadVetRoutes.MonthlyReport -> "Monthly report"
+                        HeadVetRoutes.StaffList -> "Employees"
                         else -> "VETterment"
                     })
                 },
@@ -76,6 +79,19 @@ fun StaffScaffold(
                             Icon(Icons.Default.AccountCircle, contentDescription = "Profile menu")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (head && !admin) {
+                                listOf(
+                                    "Employee roster" to HeadVetRoutes.StaffList,
+                                    "Vet schedules" to HeadVetRoutes.Schedules,
+                                    "Monthly report" to HeadVetRoutes.MonthlyReport
+                                ).forEach { (label, target) ->
+                                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                                        menuOpen = false
+                                        navController.navigate(target) { launchSingleTop = true }
+                                    })
+                                }
+                                HorizontalDivider()
+                            }
                             DropdownMenuItem(text = { Text("Profile settings") }, onClick = {
                                 menuOpen = false
                                 navController.navigate(if (admin) AdminRoutes.Profile else StaffRoutes.Profile) {
@@ -116,7 +132,7 @@ fun StaffScaffold(
                             }
                         },
                         icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label) }
+                        label = { Text(tab.label, maxLines = 1, softWrap = false) }
                     )
                 }
             }

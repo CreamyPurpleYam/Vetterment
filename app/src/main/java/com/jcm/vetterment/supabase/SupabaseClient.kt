@@ -31,6 +31,7 @@ object SupabaseClient {
                 ModelFileCache.clear(application.cacheDir)
                 // Medicine reminders belong to the signed-out owner.
                 com.jcm.vetterment.reminders.PrescriptionReminders.clearAll(application)
+                com.jcm.vetterment.reminders.AppointmentReminders.clearAll(application)
             }
         }
     }

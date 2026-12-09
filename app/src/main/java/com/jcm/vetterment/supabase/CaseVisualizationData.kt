@@ -60,7 +60,8 @@ internal data class CaseModelPin(
 
 internal object CaseVisualizationData {
     /** Only Confinement and Surgery cases have a 3D model section. */
-    fun showsVisualization(case: Case): Boolean = CaseStages.hasTimeline(case.case_type)
+    fun showsVisualization(case: Case): Boolean =
+        case.case_type.uppercase() in setOf("CONFINEMENT", "SURGERY")
 
     /**
      * Mirrors the server rule (assert_case_visualization_editor): only the vet who

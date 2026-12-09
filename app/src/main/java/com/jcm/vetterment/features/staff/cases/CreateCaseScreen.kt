@@ -25,6 +25,7 @@ import com.jcm.vetterment.supabase.ActiveMedicalCaseException
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
 import com.jcm.vetterment.supabase.GetPetData
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // ─── Step 1: Search for a pet ─────────────────────────────────────────────────
 
@@ -191,8 +192,15 @@ fun SelectCaseTypeScreen(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
     var activeCases by remember(petId) { mutableStateOf<List<Case>>(emptyList()) }
+    // Consultation: vets record it straight away as a check-up visit (no timeline).
+    var canRecordConsultation by remember { mutableStateOf(false) }
+    var showVisitDialog by remember { mutableStateOf(false) }
+    var isSavingVisit by remember { mutableStateOf(false) }
+    var visitError by remember { mutableStateOf("") }
+    var petName by remember { mutableStateOf("this patient") }
+    val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = isSubmitting) {}
+    BackHandler(enabled = isSubmitting || isSavingVisit) {}
     SelectCaseTypeContent(
         selectedType = selectedType,
         isSubmitting = isSubmitting,
@@ -200,18 +208,58 @@ fun SelectCaseTypeScreen(
         onTypeSelect = { if (submittedType == null) selectedType = it },
         typeLocked = submittedType != null,
         onBackClick = { if (!isSubmitting) navController.popBackStack() },
-        onCreateClick = { if (!isSubmitting && activeCases.isEmpty() && selectedType.isNotBlank()) showConfirm = true },
+        onCreateClick = {
+            if (selectedType == CONSULTATION_TYPE) { visitError = ""; showVisitDialog = true }
+            else if (!isSubmitting && activeCases.isEmpty() && selectedType.isNotBlank()) showConfirm = true
+        },
+        showConsultation = canRecordConsultation,
         activeCases = activeCases,
         onActiveCaseClick = { case -> case.id?.let { navController.navigate(CaseRoutes.caseDetails(it)) } }
     )
 
     LaunchedEffect(petId) {
         try {
+            val profile = com.jcm.vetterment.supabase.GetProfileData.getCurrentProfile()
+            canRecordConsultation = profile?.deactivated_at == null &&
+                com.jcm.vetterment.features.data_models.Roles.isVetLevel(profile?.role)
+            GetPetData.getPetById(petId, includeInactive = true)?.let { petName = it.name }
             activeCases = GetCaseData.getActiveCasesForPet(petId)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             e.printStackTrace()
         }
+    }
+
+    if (showVisitDialog) {
+        com.jcm.vetterment.features.staff.patients.RecordVisitDialog(
+            petName = petName,
+            isSaving = isSavingVisit,
+            writeError = visitError,
+            onDismiss = { if (!isSavingVisit) showVisitDialog = false },
+            onSave = { details ->
+                if (isSavingVisit) return@RecordVisitDialog
+                isSavingVisit = true
+                visitError = ""
+                scope.launch {
+                    try {
+                        val saved = com.jcm.vetterment.features.staff.patients.saveVisit(petId, details)
+                        showVisitDialog = false
+                        saved.id?.let { id ->
+                            navController.navigate(CaseRoutes.caseDetails(id)) {
+                                val fromSearch = navController.previousBackStackEntry?.destination?.route == CaseRoutes.SearchPetForCase
+                                popUpTo(if (fromSearch) CaseRoutes.SearchPetForCase else CaseRoutes.SelectCaseType) { inclusive = true }
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        visitError = e.message ?: com.jcm.vetterment.features.staff.patients.VISIT_SAVE_ERROR
+                    } finally {
+                        isSavingVisit = false
+                    }
+                }
+            }
+        )
     }
 
     if (showConfirm) {
@@ -279,9 +327,11 @@ fun SelectCaseTypeContent(
     onBackClick: () -> Unit,
     onCreateClick: () -> Unit,
     activeCases: List<Case> = emptyList(),
-    onActiveCaseClick: (Case) -> Unit = {}
+    onActiveCaseClick: (Case) -> Unit = {},
+    showConsultation: Boolean = false
 ) {
-    val caseTypes = CaseStages.CREATABLE_CASE_TYPES
+    // Consultation first (vets only): a check-up recorded in Medical Records, no timeline.
+    val caseTypes = (if (showConsultation) listOf(CONSULTATION_TYPE) else emptyList()) + CaseStages.CREATABLE_CASE_TYPES
 
     Scaffold(
         topBar = {
@@ -363,10 +413,7 @@ fun SelectCaseTypeContent(
                                     MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = CaseStages.stagesFor(type)
-                                    .joinToString(" → ") {
-                                        CaseStages.displayName(it)
-                                    },
+                                text = caseTypeDescription(type),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -394,11 +441,30 @@ fun SelectCaseTypeContent(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Creating…")
                 } else {
-                    Text(if (typeLocked) "Retry case creation" else "Review and create")
+                    Text(when {
+                        typeLocked -> "Retry case creation"
+                        selectedType == CONSULTATION_TYPE -> "Record consultation"
+                        else -> "Review and create"
+                    })
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+// ─── Functions ──────────────────────────────────────────────────────────────────
+
+private const val CONSULTATION_TYPE = "CONSULTATION"
+
+/** Plain-text stage list (some phone fonts can't draw an arrow character). */
+private fun caseTypeDescription(type: String): String {
+    if (type == CONSULTATION_TYPE) return "Check-up recorded in Medical Records. No treatment timeline."
+    val names = CaseStages.stagesFor(type).map { CaseStages.displayName(it) }
+    return when (names.size) {
+        0 -> ""
+        1 -> names.first()
+        else -> names.dropLast(1).joinToString(", ") + ", then " + names.last()
     }
 }

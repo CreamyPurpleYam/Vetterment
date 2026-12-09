@@ -18,7 +18,9 @@ internal fun clinicDate(): String = LocalDate.now(ZoneId.of("Asia/Manila")).toSt
 
 internal data class ClinicalOverview(
     val patients: List<PatientListItem>,
-    val appointments: List<Appointment>
+    val appointments: List<Appointment>,
+    val cases: List<Case> = emptyList(),
+    val petsById: Map<String, Pet> = emptyMap()
 )
 
 internal suspend fun loadClinicalOverview(): ClinicalOverview = coroutineScope {
@@ -54,7 +56,10 @@ internal suspend fun loadClinicalOverview(): ClinicalOverview = coroutineScope {
             owners[pet.owner_id]?.full_name ?: "Owner unavailable", status, pet.photo_url)
     }.sortedWith(compareBy({ it.pet_name.lowercase() }, { it.pet_id }))
 
-    ClinicalOverview(patients, appointments.await())
+    ClinicalOverview(
+        patients, appointments.await(), cases.await(),
+        petRows.mapNotNull { pet -> pet.id?.let { it to pet } }.toMap()
+    )
 }
 
 private fun activePatientStatus(
@@ -88,7 +93,7 @@ private fun activePatientStatus(
     }
 }
 
-private suspend inline fun <reified T : Any> readClinicalRows(table: String): List<T> {
+internal suspend inline fun <reified T : Any> readClinicalRows(table: String): List<T> {
     val pageSize = 100
     val rows = mutableListOf<T>()
     do {

@@ -10,7 +10,7 @@ object CaseStages {
     val SURGERY = listOf(
         "SURGERY", "RECOVERY", "DISCHARGED"
     )
-    // Emergency walk-ins keep a short internal queue before treatment.
+    // Emergency: Called → Treatment → Discharge (Ready for Pick-up)
     val EMERGENCY = listOf(
         "CALLED", "UNDER_TREATMENT", "DISCHARGED"
     )
@@ -45,9 +45,12 @@ object CaseStages {
         "UNDER_TREATMENT", "COMPLETED"
     )
 
-    /** Only Confinement and Surgery records show a treatment timeline. */
+    /**
+     * Confinement, Surgery and Emergency cases show a treatment timeline and are
+     * claimed and advanced by a vet. Other records (consultations, legacy rows) do not.
+     */
     fun hasTimeline(caseType: String): Boolean =
-        caseType.uppercase() in setOf("CONFINEMENT", "SURGERY")
+        caseType.uppercase() in setOf("CONFINEMENT", "SURGERY", "EMERGENCY")
 
     /** Case types that can still be created (walk-ins). */
     val CREATABLE_CASE_TYPES = listOf("CONFINEMENT", "SURGERY", "EMERGENCY")
@@ -59,6 +62,10 @@ object CaseStages {
      * their current status and rendered with their original timeline.
      */
     fun stagesFor(caseType: String, currentStatus: String? = null): List<String> {
+        // Emergency starts at CALLED, which is also a legacy consultation stage:
+        // resolve it before the legacy checks below.
+        if (caseType.uppercase() == "EMERGENCY" &&
+            (currentStatus == null || currentStatus in EMERGENCY)) return EMERGENCY
         // Legacy rows: statuses that only exist in the old timelines resolve to
         // that legacy list so historical cases keep rendering (and advancing) correctly.
         if (currentStatus != null) {

@@ -30,7 +30,6 @@ import com.jcm.vetterment.supabase.GetProfileData
 import com.jcm.vetterment.supabase.GetScheduleData
 import com.jcm.vetterment.supabase.earliestBookingDate
 import com.jcm.vetterment.supabase.validateBookingDate
-import com.jcm.vetterment.supabase.BOOKING_FEE_LABEL
 import com.jcm.vetterment.features.components.PayPalCheckoutResult
 import com.jcm.vetterment.features.components.formatHoldRemaining
 import com.jcm.vetterment.features.components.rememberHoldRemaining
@@ -375,16 +374,11 @@ fun BookAppointmentContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Booking fee (PayPal)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(BOOKING_FEE_LABEL, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Doctor's fee, payable at clinic", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text("₱${GetAppointmentData.doctorFee(appointmentType)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Column {
+                            Text("Doctor's fee", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("₱${GetAppointmentData.doctorFee(appointmentType)}", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                        Text("Pay with PayPal", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                     Text(
                         "Your slot is held for 15 minutes until the PayPal payment is completed.",
@@ -430,12 +424,22 @@ fun BookAppointmentContent(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Text(
-                    "Appointments are date-based and do not guarantee a specific consultation time or queue priority. Patients are accommodated on a first-come, first-served basis.",
+                Column(
                     modifier = Modifier.padding(16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Appointments are date-based and do not guarantee a specific consultation time or queue priority. Patients are accommodated on a first-come, first-served basis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // Real money: say what happens to the fee before the owner pays.
+                    Text(
+                        com.jcm.vetterment.features.components.MISSED_VISIT_POLICY,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // ── Reason ────────────────────────────────────────────────────
@@ -462,7 +466,7 @@ fun BookAppointmentContent(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !isSubmitting && !isDateFull
             ) {
-                if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book and pay with PayPal")
+                if (isSubmitting) SubmissionProgress("Booking appointment…") else Text("Book and pay ₱${GetAppointmentData.doctorFee(appointmentType)} with PayPal")
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -488,7 +492,7 @@ private fun AwaitingPaymentPanel(
     ) {
         Text("Finish your payment in PayPal", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Booking fee $BOOKING_FEE_LABEL. Your appointment is confirmed once the payment is verified.",
+            "Your appointment is confirmed once the PayPal payment is verified.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -501,12 +505,18 @@ private fun AwaitingPaymentPanel(
         if (paymentMessage.isNotBlank()) {
             Text(paymentMessage, color = MaterialTheme.colorScheme.error)
         }
+        Text(
+            com.jcm.vetterment.features.components.MISSED_VISIT_POLICY,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Button(
             onClick = onPayNow,
             enabled = remaining > 0 && !isOpeningPayPal,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (isOpeningPayPal) SubmissionProgress("Opening PayPal…") else Text("Open PayPal")
+            if (isOpeningPayPal) SubmissionProgress("Opening PayPal…")
+            else Text("Pay ₱${GetAppointmentData.doctorFee(booking.appointment_type)} with PayPal")
         }
         OutlinedButton(onClick = onViewAppointments, modifier = Modifier.fillMaxWidth()) {
             Text("View appointments")
@@ -515,7 +525,7 @@ private fun AwaitingPaymentPanel(
 }
 
 @Composable
-private fun SlotsCard(
+internal fun SlotsCard(
     slotsTaken: Int?,
     isLoading: Boolean,
     isFull: Boolean

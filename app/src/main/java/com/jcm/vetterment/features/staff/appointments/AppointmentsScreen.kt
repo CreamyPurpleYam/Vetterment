@@ -22,20 +22,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
 @Composable
-fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false) {
+fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false, refundsOnly: Boolean = false) {
     var appointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
     var pets by remember { mutableStateOf<Map<String, Pet>>(emptyMap()) }
     var owners by remember { mutableStateOf<Map<String, Profile>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
-    var day by rememberSaveable(todayOnly) { mutableStateOf(if (todayOnly) "Today" else "Any day") }
+    var day by rememberSaveable(todayOnly, refundsOnly) {
+        mutableStateOf(if (refundsOnly) REFUNDS_FILTER else if (todayOnly) "Today" else "Any day")
+    }
+    // Refunds to send: captured PayPal payments of cancelled missed visits.
+    var payments by remember { mutableStateOf<Map<String, AppointmentPayment>>(emptyMap()) }
+    var refundTarget by remember { mutableStateOf<Appointment?>(null) }
+    var refundMessage by remember { mutableStateOf("") }
     var type by rememberSaveable { mutableStateOf("All types") }
     var status by rememberSaveable { mutableStateOf("All statuses") }
 
     LaunchedEffect(Unit) {
         try {
+            GetAppointmentData.expireOverdue()
             appointments = GetAppointmentData.getAllAppointments(reportFailure = true)
+            payments = PaymentRepository.getInstance()
+                .getCapturedPayments(appointments.filter { it.isRefundRequested }.mapNotNull { it.id })
             pets = appointments.map { it.pet_id }.distinct().chunked(50).fold(emptyMap()) { rows, ids ->
                 rows + GetPetData.getPetsByIds(ids)
             }
@@ -51,7 +60,8 @@ fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false)
         }
     }
     val filtered = appointments.filter {
-        (day != "Today" || it.appointment_date == clinicDate() && it.status !in setOf("CANCELLED", "NO_SHOW")) &&
+        (day != "Today" || it.appointment_date == clinicDate() && it.status !in setOf("CANCELLED", "NO_SHOW", Appointment.STATUS_EXPIRED)) &&
+            (day != REFUNDS_FILTER || it.isRefundRequested) &&
             (type == "All types" || it.appointment_type == type) &&
             (status == "All statuses" || it.status == status) &&
             matchesSearch(query, pets[it.pet_id]?.name, owners[it.owner_id]?.full_name,
@@ -67,20 +77,102 @@ fun AppointmentsScreen(navController: NavController, todayOnly: Boolean = false)
     StaffScaffold(navController) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
             ListSearch(query, { query = it }, "Search pet, owner or appointment")
-            ListFilters(listOf("Any day", "Today"), day) { day = it }
+            val refundCount = appointments.count { it.isRefundRequested }
+            ListFilters(listOf("Any day", "Today", REFUNDS_FILTER), day) { day = it }
+            if (day == REFUNDS_FILTER) {
+                Text(
+                    if (refundCount == 0) "No refunds waiting."
+                    else "$refundCount PayPal refund${if (refundCount == 1) "" else "s"} to send for cancelled missed visits. Tap Refund to return the money to the owner's PayPal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (refundMessage.isNotBlank()) {
+                Text(refundMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             ListFilters(listOf("All types") + appointments.map { it.appointment_type }.distinct(), type) { type = it }
             ListFilters(listOf("All statuses") + appointments.map { it.status }.distinct(), status) { status = it }
             ListStatus(loading, error, filtered.isEmpty(), "No appointments match these filters.")
             if (!loading && error.isEmpty()) {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ordered.take(visible)) { appointment ->
-                        AppointmentCard(appointment, petName = pets[appointment.pet_id]?.name,
-                            ownerName = owners[appointment.owner_id]?.full_name) {
-                            appointment.id?.let { navController.navigate(AppointmentRoutes.appointmentDetail(it)) }
+                        if (day == REFUNDS_FILTER) {
+                            RefundCard(
+                                appointment = appointment,
+                                petName = pets[appointment.pet_id]?.name,
+                                ownerName = owners[appointment.owner_id]?.full_name,
+                                payment = payments[appointment.id],
+                                onRefundClick = { refundMessage = ""; refundTarget = appointment },
+                                onClick = { appointment.id?.let { navController.navigate(AppointmentRoutes.appointmentDetail(it)) } }
+                            )
+                        } else {
+                            AppointmentCard(appointment, petName = pets[appointment.pet_id]?.name,
+                                ownerName = owners[appointment.owner_id]?.full_name) {
+                                appointment.id?.let { navController.navigate(AppointmentRoutes.appointmentDetail(it)) }
+                            }
                         }
                     }
                     loadMoreItems(visible, filtered.size) { visible += 25 }
                 }
+            }
+        }
+    }
+    refundTarget?.let { target ->
+        SendRefundDialog(
+            appointment = target,
+            payment = payments[target.id],
+            ownerName = owners[target.owner_id]?.full_name,
+            onDismiss = { refundTarget = null },
+            onDone = { result ->
+                refundTarget = null
+                refundMessage = result.message
+                if (result.refunded) {
+                    appointments = appointments.map {
+                        if (it.id == target.id) it.copy(payment_status = Appointment.PAYMENT_REFUNDED) else it
+                    }
+                }
+            }
+        )
+    }
+}
+
+private const val REFUNDS_FILTER = "Refunds to send"
+
+/** A cancelled missed visit whose PayPal payment is waiting to be refunded. */
+@Composable
+private fun RefundCard(
+    appointment: Appointment,
+    petName: String?,
+    ownerName: String?,
+    payment: AppointmentPayment?,
+    onRefundClick: () -> Unit,
+    onClick: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(listOfNotNull(petName, ownerName).joinToString(" · ").ifBlank { "Booking" }, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "${DisplayFormat.label(appointment.appointment_type)} · missed visit on ${DisplayFormat.date(appointment.appointment_date)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            appointment.cancellation_reason?.let {
+                Text("Reason: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                payment?.let { "Captured: ${formatMoney(it.amount, it.currency)}" } ?: "No captured PayPal payment found",
+                style = MaterialTheme.typography.labelLarge
+            )
+            payment?.refund_status?.takeIf { it == "FAILED" || it == "PENDING" }?.let { state ->
+                Text(
+                    if (state == "PENDING") "PayPal is still processing this refund. Tap Refund to check again."
+                    else "Last attempt failed: ${payment.refund_failure_reason ?: "unknown error"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state == "FAILED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(onClick = onRefundClick, enabled = payment != null, modifier = Modifier.fillMaxWidth()) {
+                Text(if (payment != null) "Refund ${formatMoney(payment.amount, payment.currency)}" else "Refund at the clinic")
             }
         }
     }
@@ -139,6 +231,7 @@ fun AppointmentStatusChip(status: String) {
         "CONFIRMED"  -> MaterialTheme.colorScheme.primaryContainer
         "CHECKED_IN" -> MaterialTheme.colorScheme.tertiaryContainer
         "COMPLETED"  -> MaterialTheme.colorScheme.tertiaryContainer
+        Appointment.STATUS_EXPIRED -> expiredContainerColor()
         "CANCELLED",
         "NO_SHOW"    -> MaterialTheme.colorScheme.errorContainer
         else         -> MaterialTheme.colorScheme.surfaceVariant
@@ -148,6 +241,7 @@ fun AppointmentStatusChip(status: String) {
         "CONFIRMED"  -> MaterialTheme.colorScheme.onPrimaryContainer
         "CHECKED_IN" -> MaterialTheme.colorScheme.onTertiaryContainer
         "COMPLETED"  -> MaterialTheme.colorScheme.onTertiaryContainer
+        Appointment.STATUS_EXPIRED -> expiredContentColor()
         "CANCELLED",
         "NO_SHOW"    -> MaterialTheme.colorScheme.onErrorContainer
         else         -> MaterialTheme.colorScheme.onSurfaceVariant

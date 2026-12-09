@@ -4,6 +4,10 @@ import com.jcm.vetterment.features.components.submissionDialogProperties
 import com.jcm.vetterment.features.components.SubmissionProgress
 import com.jcm.vetterment.features.components.DisplayFormat
 import com.jcm.vetterment.features.components.PaymentStatusChip
+import com.jcm.vetterment.features.components.CancelExpiredDialog
+import com.jcm.vetterment.features.components.ExpiredBookingCard
+import com.jcm.vetterment.features.components.RescheduleDialog
+import com.jcm.vetterment.features.components.RescheduleHistoryText
 import com.jcm.vetterment.supabase.AppointmentPayment
 import com.jcm.vetterment.supabase.PaymentRepository
 import androidx.activity.compose.BackHandler
@@ -32,6 +36,7 @@ import com.jcm.vetterment.features.staff.cases.CaseStages
 import com.jcm.vetterment.features.staff.patients.RecordVisitDialog
 import com.jcm.vetterment.features.staff.patients.saveVisit
 import com.jcm.vetterment.features.staff.patients.VISIT_SAVE_ERROR
+import com.jcm.vetterment.supabase.clinicDate
 import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
@@ -56,15 +61,23 @@ fun AppointmentDetailScreen(
     var showVisitDialog by remember { mutableStateOf(false) }
     var isSavingVisit by remember { mutableStateOf(false) }
     var visitWriteError by remember { mutableStateOf("") }
+    var showVitalsDialog by remember { mutableStateOf(false) }
+    var isSavingVitals by remember { mutableStateOf(false) }
+    var vitalsWriteError by remember { mutableStateOf("") }
+    var showRescheduleDialog by remember { mutableStateOf(false) }
+    var showCancelExpiredDialog by remember { mutableStateOf(false) }
+    var showRefundDialog by remember { mutableStateOf(false) }
+    var refundMessage by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = isActioning || pendingAction.isNotBlank() || isSavingVisit) {}
+    BackHandler(enabled = isActioning || pendingAction.isNotBlank() || isSavingVisit || isSavingVitals) {}
 
     // Initial load
     LaunchedEffect(appointmentId) {
         isLoading = true
         errorMessage = ""
         try {
+            GetAppointmentData.expireOverdue()
             val fetched = GetAppointmentData.getAppointmentById(appointmentId)
             if (fetched == null) {
                 errorMessage = "Appointment not found."
@@ -176,6 +189,10 @@ fun AppointmentDetailScreen(
         onNoShowClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "NO_SHOW" },
         onCheckInClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "CHECK_IN" },
         onOpenCaseClick = { if (pendingAction.isBlank() && !isActioning) pendingAction = "OPEN_CASE" },
+        onRescheduleClick = { if (pendingAction.isBlank() && !isActioning) showRescheduleDialog = true },
+        onCancelExpiredClick = { if (pendingAction.isBlank() && !isActioning) showCancelExpiredDialog = true },
+        onSendRefundClick = { if (pendingAction.isBlank() && !isActioning) { refundMessage = ""; showRefundDialog = true } },
+        refundMessage = refundMessage,
         // Non-timeline visits (e.g. consultations): once the pet is at the clinic a vet
         // records the visit, which saves a completed case and closes the appointment.
         onRecordVisitClick = if (Roles.isVetLevel(clinicalRole) &&
@@ -183,13 +200,90 @@ fun AppointmentDetailScreen(
             appointment?.appointment_type?.let { CaseStages.hasTimeline(it) } == false &&
             appointment?.status in listOf("CHECKED_IN", "COMPLETED")) {
             { if (pendingAction.isBlank() && !isActioning) { visitWriteError = ""; showVisitDialog = true } }
+        } else null,
+        // Triage at check-in: clinical staff, vets and the head vet record vitals and
+        // the chief complaint. The vet's examination completes the visit later.
+        onRecordVitalsClick = if (Roles.isStaff(clinicalRole) && appointment?.status == "CHECKED_IN") {
+            { if (pendingAction.isBlank() && !isActioning) { vitalsWriteError = ""; showVitalsDialog = true } }
         } else null
     )
+
+    val vitalsAppointment = appointment
+    if (showVitalsDialog && vitalsAppointment != null) {
+        RecordVisitDialog(
+            petName = pet?.name ?: "this patient",
+            existing = vitalsAppointment.triageVisitDetails(clinicDate()),
+            vitalsOnly = true,
+            isSaving = isSavingVitals,
+            writeError = vitalsWriteError,
+            onDismiss = { if (!isSavingVitals) { showVitalsDialog = false; vitalsWriteError = "" } },
+            onSave = { record ->
+                if (isSavingVitals) return@RecordVisitDialog
+                isSavingVitals = true
+                vitalsWriteError = ""
+                scope.launch {
+                    try {
+                        appointment = GetAppointmentData.saveTriageVitals(appointmentId, record)
+                        showVitalsDialog = false
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        vitalsWriteError = e.message ?: "Unable to confirm the vitals were saved."
+                    } finally {
+                        isSavingVitals = false
+                    }
+                }
+            }
+        )
+    }
+
+    appointment?.takeIf { showRescheduleDialog }?.let { current ->
+        RescheduleDialog(
+            appointment = current,
+            forOwner = false,
+            onDismiss = { showRescheduleDialog = false },
+            onRescheduled = { saved -> appointment = saved; showRescheduleDialog = false }
+        )
+    }
+
+    appointment?.takeIf { showCancelExpiredDialog }?.let { current ->
+        CancelExpiredDialog(
+            appointment = current,
+            forOwner = false,
+            onDismiss = { showCancelExpiredDialog = false },
+            onCancelled = { saved ->
+                appointment = saved
+                showCancelExpiredDialog = false
+                if (saved.isRefundRequested) scope.launch {
+                    payment = PaymentRepository.getInstance().getLatestPayment(appointmentId)
+                }
+            }
+        )
+    }
+
+    appointment?.takeIf { showRefundDialog }?.let { current ->
+        SendRefundDialog(
+            appointment = current,
+            payment = payment?.takeIf { it.status == "CAPTURED" },
+            ownerName = owner?.full_name,
+            onDismiss = { showRefundDialog = false },
+            onDone = { result ->
+                showRefundDialog = false
+                refundMessage = result.message
+                scope.launch {
+                    GetAppointmentData.getAppointmentById(appointmentId)?.let { appointment = it }
+                    payment = PaymentRepository.getInstance().getLatestPayment(appointmentId)
+                }
+            }
+        )
+    }
 
     val visitAppointment = appointment
     if (showVisitDialog && visitAppointment != null) {
         RecordVisitDialog(
             petName = pet?.name ?: "this patient",
+            // Opens prefilled with the vitals clinical staff took at check-in.
+            existing = visitAppointment.triageVisitDetails(clinicDate()),
             isSaving = isSavingVisit,
             writeError = visitWriteError,
             onDismiss = { if (!isSavingVisit) { showVisitDialog = false; visitWriteError = "" } },
@@ -276,7 +370,12 @@ fun AppointmentDetailContent(
     onNoShowClick: () -> Unit,
     onCheckInClick: () -> Unit,
     onOpenCaseClick: () -> Unit,
-    onRecordVisitClick: (() -> Unit)? = null
+    onRecordVisitClick: (() -> Unit)? = null,
+    onRescheduleClick: () -> Unit = {},
+    onCancelExpiredClick: () -> Unit = {},
+    onSendRefundClick: () -> Unit = {},
+    refundMessage: String = "",
+    onRecordVitalsClick: (() -> Unit)? = null
 ) {
     Scaffold(
         topBar = {
@@ -329,7 +428,12 @@ fun AppointmentDetailContent(
                         onNoShowClick = onNoShowClick,
                         onCheckInClick = onCheckInClick,
                         onOpenCaseClick = onOpenCaseClick,
-                        onRecordVisitClick = onRecordVisitClick
+                        onRecordVisitClick = onRecordVisitClick,
+                        onRescheduleClick = onRescheduleClick,
+                        onCancelExpiredClick = onCancelExpiredClick,
+                        onSendRefundClick = onSendRefundClick,
+                        refundMessage = refundMessage,
+                        onRecordVitalsClick = onRecordVitalsClick
                     )
                 }
             }
@@ -350,7 +454,12 @@ private fun AppointmentDetailBody(
     onNoShowClick: () -> Unit,
     onCheckInClick: () -> Unit,
     onOpenCaseClick: () -> Unit,
-    onRecordVisitClick: (() -> Unit)?
+    onRecordVisitClick: (() -> Unit)?,
+    onRescheduleClick: () -> Unit,
+    onCancelExpiredClick: () -> Unit,
+    onSendRefundClick: () -> Unit,
+    refundMessage: String,
+    onRecordVitalsClick: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -362,6 +471,16 @@ private fun AppointmentDetailBody(
         // ── Status chip ───────────────────────────────────────────────────
         Row {
             AppointmentStatusChip(status = appointment.status)
+        }
+
+        // ── Missed visit: reschedule for the owner or cancel ──────────────
+        if (appointment.isExpired) {
+            ExpiredBookingCard(
+                appointment = appointment,
+                forOwner = false,
+                onReschedule = onRescheduleClick,
+                onCancel = onCancelExpiredClick
+            )
         }
 
         // ── Patient info ──────────────────────────────────────────────────
@@ -405,6 +524,10 @@ private fun AppointmentDetailBody(
                     .replaceFirstChar { it.uppercase() }
             )
             AppointmentDetailRow("Date", DisplayFormat.date(appointment.appointment_date))
+            RescheduleHistoryText(appointment)
+            appointment.cancellation_reason?.takeIf { appointment.status == "CANCELLED" }?.let {
+                AppointmentDetailRow("Cancelled", it)
+            }
             appointment.scheduledTime?.let { AppointmentDetailRow("Time", DisplayFormat.time(it)) }
             appointment.reason?.takeIf { it.isNotBlank() }?.let {
                 AppointmentDetailRow("Reason", it)
@@ -412,6 +535,41 @@ private fun AppointmentDetailBody(
             appointment.notes?.takeIf { it.isNotBlank() }?.let {
                 AppointmentDetailRow("Notes", it)
             }
+        }
+
+        // ── Triage vitals taken at check-in ───────────────────────────────
+        if (appointment.hasTriage || onRecordVitalsClick != null) {
+            AppointmentSection(title = "Vitals at check-in") {
+                if (appointment.hasTriage) {
+                    appointment.triage_weight_kg?.let { AppointmentDetailRow("Weight", "${formatVital(it)} kg") }
+                    appointment.triage_temperature_c?.let { AppointmentDetailRow("Temperature", "${formatVital(it)} °C") }
+                    appointment.triage_heart_rate_bpm?.let { AppointmentDetailRow("Heart rate", "$it bpm") }
+                    appointment.triage_respiratory_rate?.let { AppointmentDetailRow("Breathing rate", "$it /min") }
+                    appointment.triage_chief_complaint?.takeIf { it.isNotBlank() }?.let {
+                        AppointmentDetailRow("Chief complaint", it)
+                    }
+                    appointment.triage_recorded_at?.let { AppointmentDetailRow("Taken", DisplayFormat.dateTime(it)) }
+                    if (appointment.isAwaitingVet) {
+                        Text(
+                            "Vitals taken, awaiting vet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    Text(
+                        "No vitals recorded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                onRecordVitalsClick?.let { action ->
+                    OutlinedButton(onClick = action, modifier = Modifier.fillMaxWidth(), enabled = !isActioning) {
+                        Text(if (appointment.hasTriage) "Update vitals" else "Record vitals")
+                    }
+                }
+            }
+            HorizontalDivider()
         }
 
         // ── Booking fee (PayPal) ──────────────────────────────────────────
@@ -426,6 +584,11 @@ private fun AppointmentDetailBody(
                     payment.captured_at?.let { AppointmentDetailRow("Captured", DisplayFormat.dateTime(it)) }
                     AppointmentDetailRow("Environment", DisplayFormat.label(payment.environment))
                     payment.failure_reason?.takeIf { it.isNotBlank() }?.let { AppointmentDetailRow("Issue", it) }
+                    payment.refund_status?.let { AppointmentDetailRow("Refund", DisplayFormat.label(it)) }
+                    payment.refund_amount?.let { AppointmentDetailRow("Refunded amount", formatMoney(it, payment.currency)) }
+                    payment.refunded_at?.let { AppointmentDetailRow("Refunded", DisplayFormat.dateTime(it)) }
+                    payment.paypal_refund_id?.let { AppointmentDetailRow("PayPal refund", it) }
+                    payment.refund_failure_reason?.takeIf { it.isNotBlank() }?.let { AppointmentDetailRow("Refund issue", it) }
                 } else {
                     Text(
                         "No PayPal payment started yet.",
@@ -433,7 +596,24 @@ private fun AppointmentDetailBody(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (appointment.payment_status == Appointment.PAYMENT_PAID) {
+                if (appointment.isRefundRequested) {
+                    Text(
+                        "This missed visit was cancelled. Send the PayPal payment back to the owner.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onSendRefundClick,
+                        enabled = !isActioning && payment?.status == "CAPTURED",
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(payment?.takeIf { it.status == "CAPTURED" }?.let { "Refund ${formatMoney(it.amount, it.currency)}" } ?: "Refund at the clinic")
+                    }
+                }
+                if (refundMessage.isNotBlank()) {
+                    Text(refundMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (appointment.payment_status == Appointment.PAYMENT_PAID && !appointment.isExpired) {
                     Text(
                         "Refunds of the booking fee are handled at the clinic.",
                         style = MaterialTheme.typography.bodySmall,
@@ -547,7 +727,7 @@ private fun AppointmentActions(
             }
             "CHECKED_IN" -> if (!hasCaseAction) {
                 Text(
-                    text = "Checked in. A veterinarian records the visit below, which closes this appointment.",
+                    text = "Checked in. Staff can record vitals above; a veterinarian records the visit below, which closes this appointment.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -582,6 +762,13 @@ private fun AppointmentActions(
                     enabled = !isActioning
                 ) { Text("Cancel Appointment") }
             }
+            Appointment.STATUS_EXPIRED -> {
+                Text(
+                    text = "Missed visit. Reschedule it for the owner or cancel it above.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             "COMPLETED", "CANCELLED", "NO_SHOW" -> {
                 Text(
                     text = "This appointment is ${
@@ -611,6 +798,10 @@ private fun ActionButtonContent(label: String, isActioning: Boolean) {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/** 4.0 -> "4", 38.5 -> "38.5". */
+private fun formatVital(value: Double): String =
+    if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
 
 @Composable
 private fun AppointmentSection(

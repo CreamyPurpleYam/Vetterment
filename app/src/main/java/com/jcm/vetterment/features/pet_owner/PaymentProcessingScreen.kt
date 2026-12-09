@@ -157,9 +157,13 @@ private fun PaymentProcessingContent(
                         "${DisplayFormat.label(it.appointment_type)} on ${it.visitDateLabel}",
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    Text(
+                        "Doctor's fee ₱${GetAppointmentData.doctorFee(it.appointment_type)} paid via PayPal",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
                 Text(
-                    "The doctor’s fee is paid at the clinic. Refunds of the booking fee are handled at the clinic.",
+                    "Refunds are handled at the clinic.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

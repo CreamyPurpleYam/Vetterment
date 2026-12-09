@@ -36,6 +36,7 @@ import com.jcm.vetterment.supabase.GetVaccinationData
 import com.jcm.vetterment.supabase.VaccineSchedule
 import com.jcm.vetterment.supabase.isActiveMedicalCase
 import com.jcm.vetterment.supabase.medicalCaseStatusLabel
+import kotlinx.coroutines.launch
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -51,6 +52,8 @@ fun PetOwner_Dashboard(navController: NavController) {
     var medications by remember { mutableStateOf<List<Pair<Prescription, Pet?>>>(emptyList()) }
     val context = LocalContext.current
     var vaccinationReminders by remember { mutableStateOf<List<Pair<Vaccination, Pet>>>(emptyList()) }
+    var followUpRequests by remember { mutableStateOf<List<com.jcm.vetterment.features.data_models.FollowUpRequest>>(emptyList()) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         isLoading = true
@@ -62,7 +65,19 @@ fun PetOwner_Dashboard(navController: NavController) {
             if (currentProfile != null) {
                 val ownedPets = GetPetData.getPetsForOwner(currentProfile.id)
                 pets = ownedPets
+                // Missed visits become EXPIRED (and lapsed ones CANCELLED) before listing.
+                GetAppointmentData.expireOverdue()
                 appointments = GetAppointmentData.getAppointmentsForOwner(currentProfile.id)
+                // Visit / missed-visit / refund reminders on this phone.
+                com.jcm.vetterment.reminders.AppointmentReminders.sync(
+                    context, appointments, ownedPets.mapNotNull { p -> p.id?.let { it to p.name } }.toMap()
+                )
+
+                // Vet's follow-up visit requests (in-app notice; empty if not set up yet).
+                // Seen ones stay as a reminder until their come-back date passes.
+                val today = com.jcm.vetterment.supabase.clinicDate()
+                followUpRequests = com.jcm.vetterment.supabase.FollowUpData.openRequestsForOwner(currentProfile.id)
+                    .filter { it.status == com.jcm.vetterment.features.data_models.FollowUpRequest.STATUS_REQUESTED || (it.due_date ?: "") >= today }
 
                 // Cases load on their own so a failure shows a message here
                 // instead of hiding the whole dashboard or reading as "no cases".
@@ -118,6 +133,50 @@ fun PetOwner_Dashboard(navController: NavController) {
         .filter { it.status in listOf("PENDING", "CONFIRMED", "CHECKED_IN", "RESCHEDULED") }
         .sortedWith(compareBy({ it.appointment_date }, { it.appointment_time }))
 
+    val petNamesById = pets.mapNotNull { p -> p.id?.let { it to p.name } }.toMap()
+    val missedVisits = appointments.filter { it.isExpired }.sortedBy { it.reschedule_deadline }
+    val pendingRefunds = appointments.filter { it.isRefundRequested }
+
+    // One-time pop-up the first time the owner opens the app after a visit expires.
+    var popupFor by remember { mutableStateOf<Appointment?>(null) }
+    LaunchedEffect(missedVisits) {
+        if (popupFor == null) {
+            popupFor = missedVisits.firstOrNull { appt ->
+                appt.id?.let { com.jcm.vetterment.reminders.AppointmentReminders.shouldShowExpiredPopup(context, it) } == true
+            }
+        }
+    }
+    popupFor?.let { appt ->
+        val dismiss = {
+            appt.id?.let { com.jcm.vetterment.reminders.AppointmentReminders.markExpiredPopupShown(context, it) }
+            popupFor = null
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Missed visit") },
+            text = {
+                Text(
+                    buildString {
+                        append("${petNamesById[appt.pet_id] ?: "Your pet"} wasn't brought in by ")
+                        append("${Appointment.CLINIC_CUTOFF_LABEL} on ${com.jcm.vetterment.features.components.DisplayFormat.date(appt.appointment_date)}, so the booking expired. ")
+                        append("Pick a new date by ${appt.rescheduleDeadlineLabel ?: "the deadline"} or it will be cancelled.")
+                        if (appt.wasPaidOnline) {
+                            append(" Your ${com.jcm.vetterment.features.components.doctorFeeLabel(appt)} doctor's fee carries over, so you won't be charged again.")
+                            append(" If you cancel or don't reschedule in time, it's refunded to your PayPal after staff approve it.")
+                        }
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    dismiss()
+                    appt.id?.let { navController.navigate(PetOwnerRoutes.appointmentDetail(it)) }
+                }) { Text("Reschedule") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Later") } }
+        )
+    }
+
     // Medicine reminders are mandatory, so ask for notification permission on the owner's home screen.
     RequestReminderPermission()
 
@@ -128,10 +187,26 @@ fun PetOwner_Dashboard(navController: NavController) {
         errorMessage = errorMessage,
         pets = pets,
         upcomingAppointments = upcomingAppointments,
+        missedVisits = missedVisits,
+        pendingRefunds = pendingRefunds,
+        petNamesById = petNamesById,
         activeCases = activeCases,
         casesError = casesError,
         medications = medications,
-        vaccinationReminders = vaccinationReminders
+        vaccinationReminders = vaccinationReminders,
+        followUpRequests = followUpRequests,
+        onMarkFollowUpSeen = { request ->
+            scope.launch {
+                try {
+                    val seen = request.id?.let { com.jcm.vetterment.supabase.FollowUpData.acknowledge(it) }
+                    if (seen != null) followUpRequests = followUpRequests.map { if (it.id == seen.id) seen else it }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
     )
 }
 
@@ -145,10 +220,15 @@ fun PetOwnerDashboardContent(
     errorMessage: String,
     pets: List<Pet>,
     upcomingAppointments: List<Appointment>,
+    missedVisits: List<Appointment> = emptyList(),
+    pendingRefunds: List<Appointment> = emptyList(),
+    petNamesById: Map<String, String> = emptyMap(),
     activeCases: List<Pair<Case, Pet?>>,
     casesError: String = "",
     medications: List<Pair<Prescription, Pet?>>,
-    vaccinationReminders: List<Pair<Vaccination, Pet>> = emptyList()
+    vaccinationReminders: List<Pair<Vaccination, Pet>> = emptyList(),
+    followUpRequests: List<com.jcm.vetterment.features.data_models.FollowUpRequest> = emptyList(),
+    onMarkFollowUpSeen: (com.jcm.vetterment.features.data_models.FollowUpRequest) -> Unit = {}
 ) {
     PetOwnerScaffold(navController = navController) { innerPadding ->
         when {
@@ -216,6 +296,44 @@ fun PetOwnerDashboardContent(
                         ) { Text("Prescriptions") }
                     }
 
+                    // Vet asked to see a pet again (recovery check): in-app notice only.
+                    followUpRequests.forEach { request ->
+                        com.jcm.vetterment.features.components.OwnerFollowUpRequestCard(
+                            request = request,
+                            petName = request.pet_id?.let { petNamesById[it] },
+                            onOpenCase = { navController.navigate(PetOwnerRoutes.caseDetail(request.case_id)) },
+                            onBookVisit = { navController.navigate(PetOwnerRoutes.BookAppointment) },
+                            onMarkSeen = if (request.status == com.jcm.vetterment.features.data_models.FollowUpRequest.STATUS_REQUESTED) {
+                                { onMarkFollowUpSeen(request) }
+                            } else null
+                        )
+                    }
+
+                    // Missed visits: reschedule within 7 days (amber banner per booking)
+                    missedVisits.forEach { appt ->
+                        com.jcm.vetterment.features.components.MissedVisitBanner(
+                            appointment = appt,
+                            petName = petNamesById[appt.pet_id],
+                            onClick = { appt.id?.let { navController.navigate(PetOwnerRoutes.appointmentDetail(it)) } }
+                        )
+                    }
+
+                    // Refunds waiting for staff approval
+                    pendingRefunds.forEach { appt ->
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { appt.id?.let { navController.navigate(PetOwnerRoutes.appointmentDetail(it)) } }
+                        ) {
+                            Text(
+                                "Refund pending: your ${com.jcm.vetterment.features.components.doctorFeeLabel(appt)} doctor's fee for " +
+                                    "${petNamesById[appt.pet_id] ?: "your pet"}'s cancelled visit will be returned to your PayPal " +
+                                    "once clinic staff approve it, usually within 1-2 days.",
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
                     // Active Treatment Progress Banner (Confinement / Surgery)
                     if (casesError.isNotBlank()) {
                         Text(casesError, color = MaterialTheme.colorScheme.error)
@@ -259,7 +377,7 @@ fun PetOwnerDashboardContent(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                         )
                                         Text(
-                                            text = "Tap to view treatment progress →",
+                                            text = "Tap to view treatment progress",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )

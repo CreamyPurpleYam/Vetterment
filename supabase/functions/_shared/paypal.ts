@@ -105,10 +105,10 @@ export interface PayPalOrder {
   links?: Array<{ rel: string; href: string; method: string }>;
 }
 
-async function paypalRequest(
+async function paypalRequest<T = PayPalOrder>(
   path: string,
   init: { method: string; body?: unknown; requestId?: string },
-): Promise<PayPalOrder> {
+): Promise<T> {
   const token = await getAccessToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -134,7 +134,7 @@ async function paypalRequest(
     }
     throw new PayPalApiError(`PayPal ${init.method} ${path} failed ${resp.status}`, resp.status, issue);
   }
-  return await resp.json() as PayPalOrder;
+  return await resp.json() as T;
 }
 
 /**
@@ -195,4 +195,28 @@ export function getApprovalUrl(order: PayPalOrder): string | null {
 /** The first capture of an order, if any. */
 export function firstCapture(order: PayPalOrder): PayPalCapture | null {
   return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
+}
+
+export interface PayPalRefund {
+  id: string;
+  status: "CANCELLED" | "FAILED" | "PENDING" | "COMPLETED";
+  amount?: PayPalAmount;
+  status_details?: { reason?: string };
+}
+
+/**
+ * Refunds a captured payment in full. The same [requestId] on retry returns
+ * the same refund instead of sending the money twice.
+ */
+export function refundCapture(captureId: string, requestId: string): Promise<PayPalRefund> {
+  return paypalRequest<PayPalRefund>(`/v2/payments/captures/${encodeURIComponent(captureId)}/refund`, {
+    method: "POST",
+    requestId,
+    body: {},
+  });
+}
+
+/** Current state of a refund (for one PayPal reported as PENDING). */
+export function getPayPalRefund(refundId: string): Promise<PayPalRefund> {
+  return paypalRequest<PayPalRefund>(`/v2/payments/refunds/${encodeURIComponent(refundId)}`, { method: "GET" });
 }
