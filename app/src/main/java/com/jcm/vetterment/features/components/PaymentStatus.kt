@@ -85,6 +85,7 @@ fun rememberHoldRemaining(appointment: Appointment): Long {
 
 /** Payment label for an appointment as shown to owners and staff. */
 fun paymentLabel(appointment: Appointment, remainingMillis: Long): String = when {
+    appointment.payment_status == Appointment.PAYMENT_SANDBOX -> "PayPal Sandbox booking"
     appointment.payment_status == Appointment.PAYMENT_PAID -> "Paid via PayPal"
     appointment.isRefundRequested ->
         "Refund pending, ₱${com.jcm.vetterment.supabase.GetAppointmentData.doctorFee(appointment.appointment_type)}"

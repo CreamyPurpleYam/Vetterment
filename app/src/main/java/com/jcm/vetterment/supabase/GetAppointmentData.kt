@@ -63,6 +63,11 @@ object GetAppointmentData {
                 .insert(appointment.copy(appointment_type = normalizedType)) { select() }
                 .decodeSingle<Appointment>()
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // The insert may have succeeded even if its response never arrived.
+            appointment.id?.let { id ->
+                getAppointmentById(id)?.takeIf { it.owner_id == appointment.owner_id }?.let { return it }
+            }
             if (isDailyLimitError(e)) throw DailyLimitReachedException()
             e.printStackTrace()
             null

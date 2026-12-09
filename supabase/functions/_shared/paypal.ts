@@ -30,12 +30,6 @@ export const BOOKING_FEE_AMOUNT: string = (() => {
   return value.toFixed(2);
 })();
 
-/** True when a PayPal amount equals the configured booking fee. */
-export function isBookingFeeAmount(amount: { currency_code?: string; value?: string } | undefined): boolean {
-  return amount?.currency_code === BOOKING_FEE_CURRENCY &&
-    Number(amount?.value).toFixed(2) === BOOKING_FEE_AMOUNT;
-}
-
 /** Error carrying PayPal's HTTP status and first issue code (e.g. ORDER_ALREADY_CAPTURED). */
 export class PayPalApiError extends Error {
   constructor(

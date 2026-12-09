@@ -22,7 +22,7 @@
 
 import { handleCors, jsonResponse } from "../_shared/cors.ts";
 import { createServiceClient, getUserIdFromReq } from "../_shared/auth.ts";
-import { getPayPalRefund, PayPalApiError, type PayPalRefund, refundCapture } from "../_shared/paypal.ts";
+import { getPayPalRefund, PAYPAL_ENV, PayPalApiError, type PayPalRefund, refundCapture } from "../_shared/paypal.ts";
 
 /** Same roles as Roles.isStaff in the app (plus legacy values). */
 const STAFF_ROLES = ["head_vet", "vet", "clinical_staff", "branch_manager", "nurse", "assistant_vet"];
@@ -86,12 +86,13 @@ Deno.serve(async (req: Request) => {
     const { data: payment, error: paymentError } = await svc
       .from("appointment_payments")
       .select("id, paypal_capture_id, amount, currency, refund_status, paypal_refund_id, refund_attempts")
+      .eq("environment", PAYPAL_ENV)
       .eq("appointment_id", appointmentId)
       .eq("status", "CAPTURED")
       .maybeSingle();
     if (paymentError) throw paymentError;
     if (!payment || !payment.paypal_capture_id) {
-      return fail(409, "NO_CAPTURE", "No captured PayPal payment was found for this booking. Refund it at the clinic.");
+      return fail(409, "NO_CAPTURE", "This booking has no captured payment in the active PayPal environment.");
     }
 
     async function markPayment(fields: Record<string, unknown>) {

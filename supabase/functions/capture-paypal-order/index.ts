@@ -21,9 +21,9 @@ import { handleCors, jsonResponse } from "../_shared/cors.ts";
 import { createServiceClient, getUserIdFromReq } from "../_shared/auth.ts";
 import {
   capturePayPalOrder,
+  PAYPAL_ENV,
   firstCapture,
   getPayPalOrder,
-  isBookingFeeAmount,
   PayPalApiError,
   type PayPalOrder,
 } from "../_shared/paypal.ts";
@@ -59,7 +59,8 @@ Deno.serve(async (req: Request) => {
   const svc = createServiceClient();
 
   async function markPayment(fields: Record<string, unknown>) {
-    const { error } = await svc.from("appointment_payments").update(fields).eq("paypal_order_id", orderId);
+    const { error } = await svc.from("appointment_payments").update(fields)
+      .eq("paypal_order_id", orderId).eq("environment", PAYPAL_ENV).neq("status", "CAPTURED");
     if (error) console.error("Failed to update appointment_payments:", error);
   }
 
@@ -67,14 +68,17 @@ Deno.serve(async (req: Request) => {
     // 1. Our record of the order, owned by the caller.
     const { data: payment, error: paymentError } = await svc
       .from("appointment_payments")
-      .select("appointment_id, owner_id, status")
+      .select("appointment_id, owner_id, status, amount, currency")
       .eq("paypal_order_id", orderId)
+      .eq("environment", PAYPAL_ENV)
       .maybeSingle();
     if (paymentError) throw paymentError;
     if (!payment || payment.owner_id !== userId) {
       return fail(404, "NOT_FOUND", "Payment not found.");
     }
     const appointmentId: string = payment.appointment_id;
+    const matchesAmount = (amount: { value?: string; currency_code?: string } | undefined) =>
+      amount?.currency_code === payment.currency && Number(amount?.value) === Number(payment.amount);
 
     const loadAppointment = async () => {
       const { data, error } = await svc
@@ -106,7 +110,7 @@ Deno.serve(async (req: Request) => {
     // 2. Buyer must have approved the order, and it must be for this booking.
     let order: PayPalOrder = await getPayPalOrder(orderId);
     const unit = order.purchase_units?.[0];
-    if (unit?.custom_id !== appointmentId || !isBookingFeeAmount(unit?.amount)) {
+    if (unit?.custom_id !== appointmentId || !matchesAmount(unit?.amount)) {
       await markPayment({ status: "FAILED", failure_reason: "Order does not match this booking" });
       return fail(409, "PAYMENT_FAILED", "This payment doesn't match the booking.", appointmentId);
     }
@@ -147,6 +151,18 @@ Deno.serve(async (req: Request) => {
       return fail(409, "PAYMENT_FAILED", "This booking can't be paid now.", appointmentId);
     }
 
+    // Reserve capture for this order before sending money requests. Retries use the same order.
+    const { data: claimed, error: claimError } = await svc.from("appointment_payments")
+      .update({ capture_started: true })
+      .eq("paypal_order_id", orderId)
+      .eq("environment", PAYPAL_ENV)
+      .in("status", ["CREATED", "CAPTURED"])
+      .select("paypal_order_id");
+    if (claimError?.code === "23505" || (!claimError && !claimed?.length)) {
+      return fail(409, "PAYMENT_FAILED", "Resume the existing payment for this booking.", appointmentId);
+    }
+    if (claimError) throw claimError;
+
     // 4. Capture (idempotent per order). Already captured -> read the order.
     if (order.status !== "COMPLETED") {
       try {
@@ -157,7 +173,7 @@ Deno.serve(async (req: Request) => {
         } else {
           const reason = e instanceof PayPalApiError ? (e.issue ?? `HTTP ${e.httpStatus}`) : "Capture error";
           console.error("PayPal capture failed:", e);
-          await markPayment({ status: "FAILED", failure_reason: reason });
+          await markPayment({ failure_reason: reason });
           return fail(402, "PAYMENT_FAILED", "PayPal couldn't complete the payment. Try again.", appointmentId);
         }
       }
@@ -167,11 +183,11 @@ Deno.serve(async (req: Request) => {
     const capture = firstCapture(order);
     const captured = order.status === "COMPLETED" && capture?.status === "COMPLETED";
     const matches = captured &&
-      isBookingFeeAmount(capture?.amount) &&
+      matchesAmount(capture?.amount) &&
       (capture?.custom_id ?? order.purchase_units?.[0]?.custom_id) === appointmentId;
 
     if (!captured) {
-      await markPayment({ status: "FAILED", failure_reason: `Capture status ${capture?.status ?? order.status}` });
+      await markPayment({ failure_reason: `Capture status ${capture?.status ?? order.status}` });
       return fail(402, "PAYMENT_FAILED", "PayPal didn't complete the payment.", appointmentId);
     }
     if (!matches) {
@@ -185,25 +201,14 @@ Deno.serve(async (req: Request) => {
 
     // 6. Persist: payment CAPTURED, booking PAID + CONFIRMED.
     const now = new Date().toISOString();
-    const { error: payUpdateError } = await svc
-      .from("appointment_payments")
-      .update({
-        status: "CAPTURED",
-        paypal_capture_id: capture!.id,
-        payer_email: order.payer?.email_address ?? null,
-        captured_at: now,
-        failure_reason: null,
-      })
-      .eq("paypal_order_id", orderId);
-
-    const { data: confirmed, error: apptUpdateError } = payUpdateError ? { data: null, error: payUpdateError } : await svc
-      .from("appointments")
-      .update({ payment_status: "PAID", status: "CONFIRMED", payment_hold_expires_at: null })
-      .eq("id", appointmentId)
-      .select("id");
-
-    if (payUpdateError || apptUpdateError || !confirmed?.length) {
-      console.error("Captured but DB update failed:", payUpdateError ?? apptUpdateError);
+    const { data: confirmed, error: confirmError } = await svc.rpc("confirm_paypal_booking", {
+      p_order_id: orderId,
+      p_environment: PAYPAL_ENV,
+      p_capture_id: capture!.id,
+      p_payer_email: order.payer?.email_address ?? null,
+    });
+    if (confirmError) throw confirmError;
+    if (!confirmed) {
       await markPayment({
         status: "NEEDS_REVIEW",
         paypal_capture_id: capture!.id,

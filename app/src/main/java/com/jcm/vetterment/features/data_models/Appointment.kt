@@ -128,6 +128,7 @@ data class Appointment(
         const val PAYMENT_NOT_REQUIRED = "NOT_REQUIRED"
         const val PAYMENT_UNPAID = "UNPAID"
         const val PAYMENT_PAID = "PAID"
+        const val PAYMENT_SANDBOX = "SANDBOX"
         const val PAYMENT_REFUND_REQUESTED = "REFUND_REQUESTED"
         const val PAYMENT_REFUNDED = "REFUNDED"
 

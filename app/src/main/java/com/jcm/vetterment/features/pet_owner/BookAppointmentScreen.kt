@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ import com.jcm.vetterment.features.components.startPayPalCheckout
 import com.jcm.vetterment.navigation.PetOwnerRoutes
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 // ─── Logic layer ──────────────────────────────────────────────────────────────
 
@@ -78,6 +80,11 @@ fun BookAppointmentScreen(navController: NavController) {
     var date by remember { mutableStateOf("") }
     var appointmentType by remember { mutableStateOf(GetAppointmentData.APPOINTMENT_TYPES.first()) }
     var reason by remember { mutableStateOf("") }
+    val bookingDetails = listOf(ownerId, selectedPet?.id.orEmpty(), date.trim(), appointmentType, reason.trim())
+        .joinToString("\u0000")
+    var submittedDetails by rememberSaveable { mutableStateOf<String?>(null) }
+    var submittedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val bookingId = submittedId.takeIf { submittedDetails == bookingDetails }
 
     // On-duty roster for the chosen day (informational only)
     var onDuty by remember { mutableStateOf<List<Pair<Profile, VetSchedule>>>(emptyList()) }
@@ -156,7 +163,7 @@ fun BookAppointmentScreen(navController: NavController) {
         onDutyError = onDutyError,
         slotsTaken = slotsTaken,
         isLoadingSlots = isLoadingSlots,
-        isDateFull = isDateFull,
+        isDateFull = isDateFull && bookingId == null,
         onPetSelect = { selectedPet = it },
         onDateChange = {
             date = it
@@ -181,15 +188,19 @@ fun BookAppointmentScreen(navController: NavController) {
                 errorMessage = dateError
                 return@BookAppointmentContent
             }
-            if (isDateFull) {
+            if (isDateFull && bookingId == null) {
                 errorMessage = DAILY_LIMIT_FULL_MESSAGE
                 return@BookAppointmentContent
             }
             isSubmitting = true
+            val submissionId = bookingId ?: UUID.randomUUID().toString()
+            submittedDetails = bookingDetails
+            submittedId = submissionId
             errorMessage = ""
             coroutineScope.launch {
                 try {
                     val appt = Appointment(
+                        id = submissionId,
                         pet_id = pet.id,
                         owner_id = ownerId,
                         appointment_type = appointmentType,

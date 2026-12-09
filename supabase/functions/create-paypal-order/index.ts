@@ -61,9 +61,15 @@ Deno.serve(async (req: Request) => {
 
   try {
     const svc = createServiceClient();
+    const { data: cutover, error: cutoverError } = await svc.from("paypal_live_cutover").select("completed").single();
+    if (cutoverError) throw cutoverError;
+    if (cutover.completed !== (PAYPAL_ENV === "live")) {
+      return fail(503, "PAYPAL_ERROR", "PayPal checkout is unavailable during the environment switch.");
+    }
 
     // 2. Release expired holds so the checks below see the real state.
-    await svc.rpc("release_expired_payment_holds", { p_date: null });
+    const { error: holdError } = await svc.rpc("release_expired_payment_holds", { p_date: null });
+    if (holdError) throw holdError;
 
     // 3. The appointment must be the caller's unpaid booking, still on hold.
     const { data: appt, error: apptError } = await svc
@@ -93,12 +99,17 @@ Deno.serve(async (req: Request) => {
     // 4. Reuse an open order for this booking instead of creating a second one.
     const { data: existing, error: existingError } = await svc
       .from("appointment_payments")
-      .select("paypal_order_id, status")
+      .select("paypal_order_id, status, capture_started, amount, currency")
       .eq("appointment_id", appointmentId)
+      .eq("environment", PAYPAL_ENV)
       .order("created_at", { ascending: false });
     if (existingError) throw existingError;
 
-    const open = existing?.find((p) => p.status === "CREATED");
+    const started = existing?.find((p) => p.capture_started || p.status === "NEEDS_REVIEW" || p.status === "CAPTURED");
+    if (started?.status === "NEEDS_REVIEW") {
+      return fail(409, "NEEDS_REVIEW", "The clinic is reviewing this payment.");
+    }
+    const open = started ?? existing?.find((p) => p.status === "CREATED");
     if (open) {
       try {
         const order = await getPayPalOrder(open.paypal_order_id);
@@ -107,8 +118,8 @@ Deno.serve(async (req: Request) => {
           return jsonResponse(200, {
             order_id: order.id,
             approve_url: null,
-            amount: BOOKING_FEE_AMOUNT,
-            currency: BOOKING_FEE_CURRENCY,
+            amount: Number(open.amount).toFixed(2),
+            currency: open.currency,
             hold_expires_at: appt.payment_hold_expires_at,
             needs_capture: true,
           });
@@ -117,14 +128,24 @@ Deno.serve(async (req: Request) => {
           return jsonResponse(200, {
             order_id: order.id,
             approve_url: approveUrl,
-            amount: BOOKING_FEE_AMOUNT,
-            currency: BOOKING_FEE_CURRENCY,
+            amount: Number(open.amount).toFixed(2),
+            currency: open.currency,
             hold_expires_at: appt.payment_hold_expires_at,
             needs_capture: false,
           });
         }
+        if (started || order.status !== "VOIDED") {
+          return fail(409, "PAYPAL_ERROR", "The existing payment is still unresolved. Try again.");
+        }
+        const { error } = await svc.from("appointment_payments")
+          .update({ status: "FAILED", failure_reason: "PayPal order voided" })
+          .eq("paypal_order_id", open.paypal_order_id)
+          .eq("environment", PAYPAL_ENV)
+          .eq("capture_started", false);
+        if (error) throw error;
       } catch (e) {
-        console.warn("Could not reuse open PayPal order, creating a new one:", e);
+        console.warn("Could not check the existing PayPal order:", e);
+        return fail(502, "PAYPAL_ERROR", "Could not check the existing payment. Try again.");
       }
     }
 
@@ -143,7 +164,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // 6. Record it (server-only table).
-    const { error: insertError } = await svc
+    const { data: inserted, error: insertError } = await svc
       .from("appointment_payments")
       .upsert({
         appointment_id: appointmentId,
@@ -153,8 +174,21 @@ Deno.serve(async (req: Request) => {
         currency: BOOKING_FEE_CURRENCY,
         status: "CREATED",
         environment: PAYPAL_ENV,
-      }, { onConflict: "paypal_order_id", ignoreDuplicates: true });
+      }, { onConflict: "paypal_order_id", ignoreDuplicates: true })
+      .select("paypal_order_id")
+      .maybeSingle();
     if (insertError) throw insertError;
+    if (!inserted) {
+      const { data: recorded, error } = await svc.from("appointment_payments")
+        .select("paypal_order_id")
+        .eq("paypal_order_id", order.id)
+        .eq("appointment_id", appointmentId)
+        .eq("owner_id", userId)
+        .eq("environment", PAYPAL_ENV)
+        .maybeSingle();
+      if (error) throw error;
+      if (!recorded) return fail(409, "PAYPAL_ERROR", "The PayPal order could not be matched to this booking.");
+    }
 
     return jsonResponse(200, {
       order_id: order.id,

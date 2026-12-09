@@ -52,6 +52,7 @@ fun PaymentProcessingScreen(
     var message by remember { mutableStateOf(if (isCancel) "You cancelled the payment in PayPal." else "") }
     var appointment by remember { mutableStateOf<Appointment?>(null) }
     var isRetrying by remember { mutableStateOf(false) }
+    var captureRetry by remember { mutableIntStateOf(0) }
     BackHandler(enabled = outcome == PaymentOutcome.PROCESSING) {}
 
     // Find the booking this order belongs to (owners can read their own payment rows).
@@ -62,8 +63,8 @@ fun PaymentProcessingScreen(
         appointment = GetAppointmentData.getAppointmentById(id)
     }
 
-    LaunchedEffect(orderId, isCancel) {
-        if (isCancel || orderId.isBlank() || orderId == "none") {
+    LaunchedEffect(orderId, isCancel, captureRetry) {
+        if ((isCancel && captureRetry == 0) || orderId.isBlank() || orderId == "none") {
             loadAppointment(null)
             if (!isCancel) {
                 outcome = PaymentOutcome.FAILED
@@ -92,10 +93,17 @@ fun PaymentProcessingScreen(
             try {
                 when (val r = startPayPalCheckout(context, id)) {
                     PayPalCheckoutResult.Opened -> Unit
-                    is PayPalCheckoutResult.NeedsCapture ->
-                        navController.navigate(PetOwnerRoutes.paymentProcessing(r.orderId, false)) {
-                            launchSingleTop = true
+                    is PayPalCheckoutResult.NeedsCapture -> {
+                        if (r.orderId == orderId) {
+                            outcome = PaymentOutcome.PROCESSING
+                            message = ""
+                            captureRetry++
+                        } else {
+                            navController.navigate(PetOwnerRoutes.paymentProcessing(r.orderId, false)) {
+                                launchSingleTop = true
+                            }
                         }
+                    }
                     is PayPalCheckoutResult.Failed -> {
                         message = r.message
                         appointment = GetAppointmentData.getAppointmentById(id)
