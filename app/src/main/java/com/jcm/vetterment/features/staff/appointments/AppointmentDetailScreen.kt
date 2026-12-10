@@ -607,7 +607,7 @@ private fun AppointmentDetailBody(
                         enabled = !isActioning && payment?.status == "CAPTURED",
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(payment?.takeIf { it.status == "CAPTURED" }?.let { "Refund ${formatMoney(it.amount, it.currency)}" } ?: "Refund at the clinic")
+                        Text(payment?.takeIf { it.status == "CAPTURED" }?.let { "Refund ${formatMoney(it.amount, it.currency)}" } ?: "PayPal refund unavailable")
                     }
                 }
                 if (refundMessage.isNotBlank()) {
@@ -615,7 +615,7 @@ private fun AppointmentDetailBody(
                 }
                 if (appointment.payment_status == Appointment.PAYMENT_PAID && !appointment.isExpired) {
                     Text(
-                        "Refunds of the booking fee are handled at the clinic.",
+                        "Booking fee refunds are processed by authorized clinic personnel.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

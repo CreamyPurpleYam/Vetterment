@@ -146,7 +146,7 @@ fun PetOwnerAppointmentDetailScreen(
             text = {
                 Text(cancelError.ifBlank {
                     if (appointment?.payment_status == Appointment.PAYMENT_PAID)
-                        "Cancel this appointment? Refunds are handled at the clinic."
+                        "Cancel this appointment? For refund requests, please contact the clinic."
                     else "Cancel this appointment?"
                 })
             },
@@ -479,7 +479,7 @@ private fun OwnerPaymentSection(
                 appointment.isExpired ->
                     "Your payment carries over if you reschedule. If you cancel or don't reschedule in time, it's refunded to your PayPal after staff approve it."
                 appointment.payment_status == Appointment.PAYMENT_PAID ->
-                    "Refunds are handled at the clinic."
+                    "For refund requests, please contact the clinic. Refunds are processed by authorized clinic personnel."
                 else -> null
             }
             paymentNote?.let {

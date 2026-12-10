@@ -172,7 +172,7 @@ private fun RefundCard(
                 )
             }
             Button(onClick = onRefundClick, enabled = payment != null, modifier = Modifier.fillMaxWidth()) {
-                Text(if (payment != null) "Refund ${formatMoney(payment.amount, payment.currency)}" else "Refund at the clinic")
+                Text(if (payment != null) "Refund ${formatMoney(payment.amount, payment.currency)}" else "PayPal refund unavailable")
             }
         }
     }

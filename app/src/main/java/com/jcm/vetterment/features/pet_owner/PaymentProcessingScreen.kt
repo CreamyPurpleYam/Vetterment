@@ -171,7 +171,7 @@ private fun PaymentProcessingContent(
                     )
                 }
                 Text(
-                    "Refunds are handled at the clinic.",
+                    "For refund requests, please contact the clinic. Refunds are processed by authorized clinic personnel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
